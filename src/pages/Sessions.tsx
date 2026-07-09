@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import clsx from 'clsx'
+import GateModal from '../components/GateModal'
 import { PageHeader } from '../components/Layout'
 import { Loading } from '../components/ui'
 import { useDatasetStore } from '../lib/dataset'
 import {
-  SYNC_STYLES, relAge, sessionRuns, toggleAll, toggleId, uploadBlockReason,
+  SYNC_STYLES, pruneSelection, relAge, sessionRuns, toggleAll, toggleId, uploadBlockReason,
   type SyncStatus,
 } from '../lib/sessions'
+import type { Run } from '../lib/types'
 
 function fmtCost(usd: number | null | undefined): string {
   return usd == null ? '—' : `$${usd.toFixed(2)}`
@@ -37,14 +39,25 @@ function Tri({ state, onChange, disabled, title }: {
 }
 
 export default function Sessions() {
-  const { data, error } = useDatasetStore()
+  const { data, error, reload } = useDatasetStore()
   const [sel, setSel] = useState<Set<string>>(new Set())
+  // Snapshot of the selected runs taken when the gate opens (null = closed).
+  const [gateRuns, setGateRuns] = useState<Run[] | null>(null)
 
   const runs = useMemo(() => sessionRuns(data), [data])
   const uploadableIds = useMemo(
     () => runs.filter((r) => r.uploadable).map((r) => r.id),
     [runs],
   )
+
+  // After every dataset (re)load, prune the selection to the fresh uploadable
+  // set so stale ids can never reach the gate.
+  useEffect(() => {
+    setSel((prev) => {
+      const next = pruneSelection(prev, uploadableIds)
+      return next.size === prev.size ? prev : next
+    })
+  }, [uploadableIds])
 
   if (error) return <div className="p-8 text-rose-400">Failed to load dataset: {error}</div>
   if (!data) return <Loading />
@@ -138,11 +151,24 @@ export default function Sessions() {
               type="button"
               className="btn-primary disabled:cursor-not-allowed disabled:opacity-40"
               disabled={selectedCount === 0}
+              onClick={() => setGateRuns(runs.filter((r) => r.uploadable && sel.has(r.id)))}
             >
               Upload {selectedCount} {selectedCount === 1 ? 'session' : 'sessions'}
             </button>
           </div>
         </div>
+      )}
+      {gateRuns && gateRuns.length > 0 && (
+        <GateModal
+          runs={gateRuns}
+          onClose={() => {
+            // Refresh on every outcome — success, failure, or cancel — so the
+            // sync chips never go stale; the prune effect then drops any ids
+            // that are no longer uploadable.
+            setGateRuns(null)
+            reload()
+          }}
+        />
       )}
     </div>
   )

@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
 import type { AgentMetrics, Dataset, Run, Stat, Step } from './types'
 import { TOUR_BUNDLE, TOUR_VENDOR_ID } from './tourTask'
 
@@ -15,10 +15,13 @@ interface Store {
   addUpload: (b: UploadBundle) => void
   clearUploads: () => void
   uploadedCount: number
+  /** No-store re-fetch of dataset.json; clears the run-payload caches and any
+   *  stale load error so sync chips and re-rolled sessions refresh. */
+  reload: () => void
 }
 
 const UP_KEY = 'tv-uploads'
-const DatasetContext = createContext<Store>({ data: null, error: null, addUpload: () => {}, clearUploads: () => {}, uploadedCount: 0 })
+const DatasetContext = createContext<Store>({ data: null, error: null, addUpload: () => {}, clearUploads: () => {}, uploadedCount: 0, reload: () => undefined })
 
 function mergeById<T extends { id: string }>(base: T[], extra: T[]): T[] {
   const map = new Map(base.map((x) => [x.id, x]))
@@ -33,12 +36,19 @@ export function DatasetProvider({ children }: { children: ReactNode }) {
     try { return JSON.parse(localStorage.getItem(UP_KEY) ?? '[]') } catch { return [] }
   })
 
-  useEffect(() => {
-    fetch(`${import.meta.env.BASE_URL}dataset.json`)
+  const reload = useCallback(() => {
+    // Re-rolled sessions must re-fetch their steps: drop cached run payloads
+    // and forget in-flight fetches so nothing stale is joined (a superseded
+    // in-flight response is also never cached — see loadRunPayload).
+    payloadCache.clear()
+    payloadInflight.clear()
+    fetch(`${import.meta.env.BASE_URL}dataset.json`, { cache: 'no-store' })
       .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() })
-      .then((d: Dataset) => setBase(d))
+      .then((d: Dataset) => { setBase(d); setError(null) })
       .catch((e) => setError(String(e)))
   }, [])
+
+  useEffect(() => { reload() }, [reload])
 
   const data: Dataset | null = base
     ? [TOUR_BUNDLE, ...uploads].reduce<Dataset>((acc, u) => ({
@@ -61,7 +71,7 @@ export function DatasetProvider({ children }: { children: ReactNode }) {
 
   const uploadedCount = uploads.reduce((n, u) => n + u.tasks.length, 0)
 
-  return <DatasetContext.Provider value={{ data, error, addUpload, clearUploads, uploadedCount }}>{children}</DatasetContext.Provider>
+  return <DatasetContext.Provider value={{ data, error, addUpload, clearUploads, uploadedCount, reload }}>{children}</DatasetContext.Provider>
 }
 
 export function useDataset(): Dataset | null {
@@ -93,14 +103,17 @@ export function loadRunPayload(run: Run): Promise<RunPayload> {
   if (cached) return Promise.resolve(cached)
   const inflight = payloadInflight.get(run.id)
   if (inflight) return inflight
-  const p = fetch(`${import.meta.env.BASE_URL}runs/${run.id}.json`)
+  const p: Promise<RunPayload> = fetch(`${import.meta.env.BASE_URL}runs/${run.id}.json`)
     .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() })
     .then((j: { steps?: Step[]; verifierLog?: string | null; truncated?: boolean }) => {
       const payload: RunPayload = { steps: j.steps ?? [], verifierLog: j.verifierLog ?? null, truncated: j.truncated ?? false }
-      payloadCache.set(run.id, payload)
+      // Cache/cleanup only while this fetch is still the current one — a
+      // reload() clears the inflight map, and a superseded response must not
+      // repopulate the caches with stale steps.
+      if (payloadInflight.get(run.id) === p) payloadCache.set(run.id, payload)
       return payload
     })
-    .finally(() => payloadInflight.delete(run.id))
+    .finally(() => { if (payloadInflight.get(run.id) === p) payloadInflight.delete(run.id) })
   payloadInflight.set(run.id, p)
   return p
 }
