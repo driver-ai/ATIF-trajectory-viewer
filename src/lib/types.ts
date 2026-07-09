@@ -152,6 +152,15 @@ export interface Run {
   } | null
   grade?: Grade | null
   failureReason?: string | null
+  /** Capture-session extensions (present only on backend-served session runs). */
+  sessionId?: string
+  syncStatus?: 'synced' | 'pending' | 'missing'
+  uploadable?: boolean
+  branch?: string | null
+  codebase?: string | null
+  firstSeen?: string | null
+  lastSeen?: string | null
+  costUsd?: number | null
 }
 
 /** Curated 1–2 entries per vendor, baked at ingest time, so the Showcase page
