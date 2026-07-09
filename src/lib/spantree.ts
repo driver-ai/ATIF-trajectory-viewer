@@ -6,7 +6,8 @@
 // requirement.
 // ---------------------------------------------------------------------------
 
-import type { Step } from './types'
+import type { SpanKind, Step } from './types'
+import { ROLE_STYLES } from './format'
 
 export interface SpanNode {
   step: Step
@@ -79,8 +80,10 @@ export function buildSpanTree(steps: Step[]): SpanNode[] {
 }
 
 /** Human-readable span title, mirroring the viewer's step-title derivation.
- *  Used as the search field for `filterSpanTree`. */
-function stepTitle(s: Step): string {
+ *  Used as the search field for `filterSpanTree` and by `SpanTree` to render row
+ *  titles from a single shared derivation (TrajectoryViewer's duplicate copy is
+ *  retired onto this one). */
+export function stepTitle(s: Step): string {
   if (s.toolCalls?.length) return s.toolCalls.map((t) => t.name).join(', ')
   if (s.role === 'tool') return `${s.toolName ?? 'tool'} result`
   if (s.text) return s.text.replace(/\s+/g, ' ').slice(0, 60)
@@ -103,4 +106,50 @@ export function filterSpanTree(nodes: SpanNode[], query: string): SpanNode[] {
     return children.length ? { ...node, children } : null
   }
   return nodes.map(walk).filter((n): n is SpanNode => n !== null)
+}
+
+// ---------------------------------------------------------------------------
+// Span-kind presentation helpers (pure — no React/JSX/DOM). Consumed by the
+// SpanTree rows. Every read is absent-safe: payload-v2 emits `spanKind`, but
+// pre-v2 baked datasets and benchmark runs do not, so an absent kind degrades to
+// a role-based glyph/class (graceful degradation is a hard requirement).
+// ---------------------------------------------------------------------------
+
+/** Distinct per-kind row glyph. */
+const KIND_GLYPH: Record<SpanKind, string> = { llm: '◆', tool: '⚙', general: '•', system: '⌘' }
+
+/** Distinct per-kind chip class, drawn from the fork's dark-only chip palette. */
+const KIND_CLASS: Record<SpanKind, string> = {
+  llm: 'bg-violet-500/15 text-violet-300',
+  tool: 'bg-emerald-500/15 text-emerald-300',
+  general: 'bg-zinc-500/15 text-zinc-400',
+  system: 'bg-amber-500/15 text-amber-300',
+}
+
+/** Role-based glyph fallback, mirroring TrajectoryViewer's ROLE_GLYPH spirit
+ *  (kept pure — no React). Unknown/absent role → a neutral bullet. */
+const ROLE_GLYPH: Record<string, string> = {
+  user: '👤',
+  agent: '✦',
+  assistant: '✦',
+  system: '⚙',
+  tool: '↩',
+}
+
+function roleGlyphFallback(role?: string): string {
+  return (role && ROLE_GLYPH[role]) || '•'
+}
+
+function roleClassFallback(role?: string): string {
+  return (role && ROLE_STYLES[role]) || 'bg-ink-700 text-zinc-400'
+}
+
+/** Row glyph for a span. Absent `spanKind` (pre-v2/benchmark) → role fallback. */
+export function spanKindGlyph(k: SpanKind | undefined | null, role?: string): string {
+  return k ? KIND_GLYPH[k] : roleGlyphFallback(role)
+}
+
+/** Chip color class for a span. Absent `spanKind` → role fallback → neutral. */
+export function spanKindClass(k: SpanKind | undefined | null, role?: string): string {
+  return k ? KIND_CLASS[k] : roleClassFallback(role)
 }

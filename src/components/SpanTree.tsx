@@ -1,0 +1,199 @@
+import { useMemo, useState } from 'react'
+import clsx from 'clsx'
+import { ChevronDown, ChevronRight } from 'lucide-react'
+import {
+  buildSpanTree,
+  filterSpanTree,
+  spanKindClass,
+  spanKindGlyph,
+  stepTitle,
+  type SpanNode,
+} from '../lib/spantree'
+import { fmtSpanDuration, fmtTokens, prettyModel } from '../lib/format'
+import { SUBAGENT_PREFIX } from './SessionTranscript'
+import type { HumanLabel, LabelDecision, Step } from '../lib/types'
+
+// ---------------------------------------------------------------------------
+// Recursive span-tree pane for the run inspector. Renders the v2 hierarchy as
+// collapsible rows and degrades to a flat list when hierarchy fields are absent.
+// Purely presentational — all tree/duration/search logic lives in spantree.ts
+// (DEC-007); this component only maps that pure output to dark-theme rows,
+// carrying over the flat timeline's label-dot + AFT/tool/mutation chips.
+// ---------------------------------------------------------------------------
+
+const LABEL_DOT: Record<LabelDecision, string> = {
+  correct: 'bg-emerald-400',
+  incorrect: 'bg-rose-400',
+  unsure: 'bg-amber-400',
+}
+
+/** A subagent-boundary marker step renders as a divider (matching
+ *  SessionTranscript). In v2 payloads the boundary is encoded by nesting, so
+ *  these markers only appear in flat pre-v2 payloads — the degradation cue. */
+function isSubagentBoundary(step: Step): boolean {
+  return (step.text ?? '').startsWith(SUBAGENT_PREFIX)
+}
+
+interface SpanTreeProps {
+  steps: Step[]
+  /** Active step, keyed by ARRAY POSITION (not `step.index`). */
+  activeStep: number
+  /** Called with the selected node's ARRAY POSITION (not `step.index`). */
+  onSelect: (position: number) => void
+  /** Optional overlays carried over from the flat timeline (wired in Task 5/7);
+   *  when absent, the AFT chip / label-dot simply don't render. */
+  aftSteps?: Set<number>
+  labels?: HumanLabel[]
+}
+
+export default function SpanTree({
+  steps,
+  activeStep,
+  onSelect,
+  aftSteps,
+  labels,
+}: SpanTreeProps): JSX.Element {
+  const [query, setQuery] = useState('')
+  const [collapsed, setCollapsed] = useState<Set<number>>(() => new Set())
+
+  const tree = useMemo(() => buildSpanTree(steps), [steps])
+  const visible = useMemo(() => filterSpanTree(tree, query), [tree, query])
+  // Map each node back to its ARRAY POSITION in `steps` via step identity
+  // (filterSpanTree preserves the original `step` reference on every retained /
+  // ancestor node). Positions — not `step.index` (which diverges on capped
+  // payloads) — key both selection and the active-row highlight.
+  const posByStep = useMemo(() => {
+    const m = new Map<Step, number>()
+    steps.forEach((s, i) => m.set(s, i))
+    return m
+  }, [steps])
+
+  const toggle = (pos: number) =>
+    setCollapsed((prev) => {
+      const next = new Set(prev)
+      if (next.has(pos)) next.delete(pos)
+      else next.add(pos)
+      return next
+    })
+
+  function renderNode(node: SpanNode, depth: number): JSX.Element {
+    const step = node.step
+    const pos = posByStep.get(step) ?? step.index
+    const hasChildren = node.children.length > 0
+    const isCollapsed = collapsed.has(pos)
+
+    // Flat pre-v2 fallback: boundary markers become dividers.
+    if (isSubagentBoundary(step)) {
+      return (
+        <li key={pos} className="py-1" style={{ paddingLeft: depth * 14 + 8 }}>
+          <div className="flex items-center gap-2">
+            <span className="h-px flex-1 bg-ink-700" />
+            <span className="min-w-0 shrink truncate font-mono text-[10px] text-zinc-500">{step.text}</span>
+            <span className="h-px flex-1 bg-ink-700" />
+          </div>
+        </li>
+      )
+    }
+
+    const lbl = labels?.find((l) => l.stepIndex === step.index)
+    const tok = (step.tokens?.prompt ?? 0) + (step.tokens?.completion ?? 0)
+    const cached = step.tokens?.cached
+
+    return (
+      <li key={pos}>
+        <div className="flex items-stretch" style={{ paddingLeft: depth * 14 }}>
+          {hasChildren ? (
+            <button
+              type="button"
+              onClick={() => toggle(pos)}
+              className="grid w-5 shrink-0 place-items-center text-zinc-500 hover:text-zinc-200"
+              title={isCollapsed ? 'Expand' : 'Collapse'}
+            >
+              {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+            </button>
+          ) : (
+            <span className="w-5 shrink-0" />
+          )}
+          <button
+            type="button"
+            onClick={() => onSelect(pos)}
+            className={clsx(
+              'flex min-w-0 flex-1 items-start gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors',
+              pos === activeStep ? 'bg-ink-800 ring-1 ring-accent/40' : 'hover:bg-ink-800/50',
+            )}
+          >
+            <span
+              className={clsx(
+                'mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded text-[11px]',
+                spanKindClass(step.spanKind, step.role),
+              )}
+            >
+              {spanKindGlyph(step.spanKind, step.role)}
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs text-zinc-500">#{step.index + 1}</span>
+                {step.edits?.length ? (
+                  <span className="chip bg-emerald-500/15 text-emerald-300" title="environment change">▦</span>
+                ) : step.toolCalls?.length ? (
+                  <span className="chip bg-violet-500/15 text-violet-300">tool</span>
+                ) : null}
+                {step.mutations?.length ? (
+                  <span className="chip bg-accent/15 text-accent" title="artifact change">±{step.mutations.length}</span>
+                ) : null}
+                {aftSteps?.has(step.index) ? (
+                  <span className="chip bg-rose-500/20 text-rose-300" title="AFT-flagged failure step">AFT</span>
+                ) : null}
+                {step.model ? (
+                  <span className="chip bg-zinc-500/15 text-zinc-400" title={step.model}>{prettyModel(step.model)}</span>
+                ) : null}
+                {tok > 0 ? (
+                  <span className="text-[10px] tabular-nums text-zinc-600" title="prompt + completion tokens">
+                    {fmtTokens(tok)} tok
+                  </span>
+                ) : null}
+                {cached != null ? (
+                  <span className="text-[10px] tabular-nums text-zinc-600" title="cached prompt tokens">
+                    ⚡{fmtTokens(cached)}
+                  </span>
+                ) : null}
+                <span
+                  className="ml-auto shrink-0 font-mono text-[10px] tabular-nums text-zinc-600"
+                  title="derived duration (approximate — from step timestamps)"
+                >
+                  {fmtSpanDuration(node.durationSec)}
+                </span>
+                {lbl ? <span className={clsx('h-2 w-2 rounded-full', LABEL_DOT[lbl.decision])} /> : null}
+              </span>
+              <span className="block truncate text-zinc-200">{stepTitle(step)}</span>
+            </span>
+          </button>
+        </div>
+        {hasChildren && !isCollapsed && <ul>{node.children.map((c) => renderNode(c, depth + 1))}</ul>}
+      </li>
+    )
+  }
+
+  return (
+    <div className="flex h-full flex-col">
+      <div className="p-2">
+        <input
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Filter spans…"
+          className="w-full rounded-lg border border-ink-700 bg-ink-950 px-2.5 py-1.5 text-sm text-zinc-200 outline-none placeholder:text-zinc-600 focus:border-accent"
+        />
+      </div>
+      <div className="flex-1 overflow-y-auto px-1 pb-3">
+        {steps.length === 0 ? (
+          <p className="px-2 py-3 text-xs text-zinc-600">No steps.</p>
+        ) : visible.length === 0 ? (
+          <p className="px-2 py-3 text-xs text-zinc-600">No spans match “{query}”.</p>
+        ) : (
+          <ul className="space-y-0.5">{visible.map((n) => renderNode(n, 0))}</ul>
+        )}
+      </div>
+    </div>
+  )
+}

@@ -1,6 +1,12 @@
 import { describe, it, expect } from 'vitest'
-import type { Step } from './types'
-import { buildSpanTree, deriveDurations, filterSpanTree } from './spantree'
+import type { SpanKind, Step } from './types'
+import {
+  buildSpanTree,
+  deriveDurations,
+  filterSpanTree,
+  spanKindClass,
+  spanKindGlyph,
+} from './spantree'
 
 /** Fixture builder: steps carry only the fields each assertion exercises. */
 function step(fields: Partial<Step>): Step {
@@ -196,5 +202,49 @@ describe('filterSpanTree', () => {
 
     // Whitespace-only query → unchanged tree.
     expect(filterSpanTree(tree, '   ')).toHaveLength(2)
+  })
+})
+
+describe('spanKindGlyph / spanKindClass', () => {
+  it('spanKind_icon_mapping', () => {
+    const kinds: SpanKind[] = ['llm', 'tool', 'general', 'system']
+    const expected: Record<SpanKind, string> = {
+      llm: '◆',
+      tool: '⚙',
+      general: '•',
+      system: '⌘',
+    }
+    // Each kind maps to its intended, distinct glyph.
+    for (const k of kinds) expect(spanKindGlyph(k)).toBe(expected[k])
+    expect(new Set(kinds.map((k) => spanKindGlyph(k))).size).toBe(kinds.length)
+    // Each kind yields a non-empty, per-kind-distinct color class.
+    const classes = kinds.map((k) => spanKindClass(k))
+    for (const c of classes) expect(c.length).toBeGreaterThan(0)
+    expect(new Set(classes).size).toBe(kinds.length)
+  })
+
+  it('spanKind_icon_mapping_defaults_when_absent', () => {
+    const kindGlyphs = new Set(['◆', '⚙', '•', '⌘'])
+    // Absent spanKind (undefined AND null) falls back to a ROLE-based glyph/class,
+    // NOT a kind glyph. Both absent forms behave identically.
+    for (const role of ['tool', 'user', 'agent']) {
+      const gUndef = spanKindGlyph(undefined, role)
+      const gNull = spanKindGlyph(null, role)
+      expect(gUndef).toBe(gNull)
+      expect(gUndef.length).toBeGreaterThan(0)
+      expect(kindGlyphs.has(gUndef)).toBe(false) // role glyph, not a kind glyph
+
+      const cUndef = spanKindClass(undefined, role)
+      const cNull = spanKindClass(null, role)
+      expect(cUndef).toBe(cNull)
+      expect(cUndef.length).toBeGreaterThan(0)
+    }
+    // The role fallback is role-sensitive (distinct roles → distinct glyphs).
+    expect(spanKindGlyph(undefined, 'user')).not.toBe(spanKindGlyph(undefined, 'tool'))
+
+    // Absent spanKind AND absent role → a safe default (no throw, non-empty).
+    expect(() => spanKindGlyph(undefined)).not.toThrow()
+    expect(spanKindGlyph(undefined).length).toBeGreaterThan(0)
+    expect(spanKindClass(undefined).length).toBeGreaterThan(0)
   })
 })
