@@ -2,6 +2,7 @@ import { Link, useParams } from 'react-router-dom'
 import clsx from 'clsx'
 import { PageHeader } from '../components/Layout'
 import { Loading, Pill } from '../components/ui'
+import ScanPanel from '../components/ScanPanel'
 import SessionTranscript from '../components/SessionTranscript'
 import { useDatasetStore, useRunSteps } from '../lib/dataset'
 import { SYNC_STYLES, type SyncStatus } from '../lib/sessions'
@@ -52,16 +53,22 @@ export default function SessionDetail() {
         }
       />
       <div className="min-h-0 flex-1 overflow-y-auto p-8">
-        <div className="mx-auto max-w-3xl">
-          {stepsError ? (
-            <div className="text-rose-400">Failed to load transcript: {stepsError}</div>
-          ) : pending ? (
-            <div className="py-16">
-              <Loading label="Loading transcript…" />
-            </div>
-          ) : (
-            <SessionTranscript steps={steps} truncated={truncated} />
-          )}
+        <div className="mx-auto flex max-w-5xl flex-col gap-8 lg:flex-row">
+          <div className="min-w-0 flex-1">
+            {stepsError ? (
+              <div className="text-rose-400">Failed to load transcript: {stepsError}</div>
+            ) : pending ? (
+              <div className="py-16">
+                <Loading label="Loading transcript…" />
+              </div>
+            ) : (
+              <SessionTranscript steps={steps} truncated={truncated} />
+            )}
+          </div>
+          {/* Right rail on wide screens; stacks below the transcript on narrow. */}
+          <aside className="w-full shrink-0 lg:w-72 lg:self-start">
+            <ScanPanel sessionId={run.id} />
+          </aside>
         </div>
       </div>
     </div>
