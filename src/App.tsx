@@ -4,6 +4,7 @@ import Layout from './components/Layout'
 import Overview from './pages/Overview'
 import QuickStart from './pages/QuickStart'
 import Sessions from './pages/Sessions'
+import SessionDetail from './pages/SessionDetail'
 import Showcase from './pages/Showcase'
 import AftInsights from './pages/AftInsights'
 import Tasks from './pages/Tasks'
@@ -30,6 +31,7 @@ export default function App() {
         <Route element={<Layout />}>
           <Route index element={<Navigate to="/sessions" replace />} />
           <Route path="sessions" element={<Sessions />} />
+          <Route path="sessions/:id" element={<SessionDetail />} />
           <Route path="quickstart" element={<QuickStart />} />
           <Route path="overview" element={<Overview />} />
           <Route path="insights" element={<AftInsights />} />

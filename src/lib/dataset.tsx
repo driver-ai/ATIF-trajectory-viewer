@@ -77,7 +77,7 @@ export function useDatasetStore(): Store {
 // scripts/ingest.py) so dataset.json stays small. We fetch a run's steps the
 // first time its trajectory opens and cache the result for the session.
 
-interface RunPayload { steps: Step[]; verifierLog: string | null }
+interface RunPayload { steps: Step[]; verifierLog: string | null; truncated?: boolean }
 const payloadCache = new Map<string, RunPayload>()
 const payloadInflight = new Map<string, Promise<RunPayload>>()
 
@@ -95,8 +95,8 @@ export function loadRunPayload(run: Run): Promise<RunPayload> {
   if (inflight) return inflight
   const p = fetch(`${import.meta.env.BASE_URL}runs/${run.id}.json`)
     .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() })
-    .then((j: { steps?: Step[]; verifierLog?: string | null }) => {
-      const payload: RunPayload = { steps: j.steps ?? [], verifierLog: j.verifierLog ?? null }
+    .then((j: { steps?: Step[]; verifierLog?: string | null; truncated?: boolean }) => {
+      const payload: RunPayload = { steps: j.steps ?? [], verifierLog: j.verifierLog ?? null, truncated: j.truncated ?? false }
       payloadCache.set(run.id, payload)
       return payload
     })
@@ -110,6 +110,8 @@ export function loadRunPayload(run: Run): Promise<RunPayload> {
 export function useRunSteps(run: Run | undefined | null): {
   steps: Step[]
   verifierLog: string | null
+  /** True when the payload was capped server-side (MAX_STEPS) — the transcript is incomplete. */
+  truncated: boolean
   loading: boolean
   error: string | null
 } {
@@ -135,7 +137,7 @@ export function useRunSteps(run: Run | undefined | null): {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [run?.id])
 
-  return { steps: payload.steps, verifierLog: payload.verifierLog, loading, error }
+  return { steps: payload.steps, verifierLog: payload.verifierLog, truncated: payload.truncated ?? false, loading, error }
 }
 
 // --- lookups ---------------------------------------------------------------
