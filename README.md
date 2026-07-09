@@ -24,6 +24,69 @@ everything runs in your tab.
 > Failure Taxonomy will not apply cleanly to every scenario. Treat the audit
 > output as an example, not a confident verdict.
 
+## This fork: session viewer for Driver captures
+
+This fork (`driver-ai/ATIF-trajectory-viewer`) departs from upstream's
+static-browser-only positioning: it adds a **session-first surface for locally
+captured Claude Code sessions**, served by a localhost backend. The app lands
+on `/sessions` — every captured session with its sync status — and each session
+opens as a chat-style transcript with a PII-scan panel. Selected sessions can
+be uploaded to the internal S3 trajectory bucket **only** through an explicit
+confirm gate that shows the scan's by-type finding counts (low-signal types
+marked) and the caveat that names/usernames and home-directory paths are not
+detected. Nothing egresses without that click; the AFT tab (which posts run
+content to external LLM APIs) is not offered on session runs. All benchmark
+pages remain URL-reachable and unchanged.
+
+### Running it
+
+The sessions feature requires the capture backend from the Driver SDLC plugin —
+launch everything with `/drvr:capture-viewer` in Claude Code (it resolves your
+identity, builds this app if needed, and serves it same-origin at
+`http://127.0.0.1:5273`).
+
+### Dev workflow
+
+```bash
+# terminal 1: the backend (from the plugin checkout)
+python3 scripts/capture/capture_viewer_server.py --no-build \
+  --principal-id … --principal-type user --org-id …   # port 5273
+# terminal 2: this repo
+npm run dev
+```
+
+- The vite dev proxy (`vite.config.ts`) forwards `/api`, `/dataset.json`, and
+  `/runs` to `http://127.0.0.1:5273`. It assumes the default backend port — a
+  backend `--port` override requires editing the proxy target.
+- **Port 5173 contention:** another local service may already hold IPv4
+  `*:5173` (e.g. a Docker-published port). Vite then binds `[::1]:5173` only
+  and reports "Local: http://localhost:5173/" without erroring — so
+  `http://localhost:5173` reaches this app while `http://127.0.0.1:5173`
+  reaches the other service. Prefer `localhost`; if the page looks like a
+  different app, check `lsof -nP -iTCP:5173 -sTCP:LISTEN`. (Verified on
+  Node 24 / vite 5.4.21.)
+- In dev, the proxy **shadows** the fork's own `public/dataset.json` and
+  `public/runs/*` (`server.proxy` wins over `public/` on vite 5.4.21 — verified;
+  re-check on a vite major upgrade). Benchmark trajectories therefore 404 in
+  dev — accepted, since they are equally data-dead when the backend serves the
+  built `dist/`.
+- Session runs also appear in the benchmark aggregate pages (`/overview`,
+  `/tasks`) as not-passed rows — accepted dead weight, not worth diverging the
+  aggregation code for.
+
+### Upstream-merge notes
+
+New, fork-only files: `src/lib/sessions.ts`, `src/lib/api.ts` (+ their tests,
+`src/lib/egress-governance.test.ts`), `src/pages/Sessions.tsx`,
+`src/pages/SessionDetail.tsx`, `src/components/SessionTranscript.tsx`,
+`src/components/ScanPanel.tsx`, `src/components/GateModal.tsx`. Shared files
+carry small, additive edits only: `src/App.tsx` (two session routes + index
+redirect), `src/components/Layout.tsx` (one nav entry), `src/lib/types.ts`
+(optional `Run` extension fields), `src/lib/dataset.tsx` (`reload()` +
+`truncated` pass-through), `src/pages/TrajectoryViewer.tsx` (one tab filter),
+`vite.config.ts` (dev proxy), `package.json` (real `tsc -b` lint/build +
+vitest). `npm run test` runs the unit + governance suite.
+
 ## Samples
 
 - **Terminal-Bench 2.1** -- 10 task definitions × 4 agent submissions (Anthropic / OpenAI / Google / Z-AI), 40 trajectories fetched lazily from the official leaderboard.

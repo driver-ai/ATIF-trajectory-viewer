@@ -1,0 +1,38 @@
+import { describe, it, expect } from 'vitest'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+// Structural egress governance: `postSync` is the app's only way to trigger an
+// upload, and the gate modal's confirm handler must be its only caller. This
+// test scans every non-test module under src/ and pins the set of files that
+// reference `postSync` to exactly { api.ts (the definition), GateModal.tsx }.
+// Test files (*.test.ts / *.test.tsx) are excluded — api.test.ts legitimately
+// exercises the client.
+
+const SRC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+
+function walk(dir: string): string[] {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(dir, entry.name)
+    return entry.isDirectory() ? walk(full) : [full]
+  })
+}
+
+describe('egress governance', () => {
+  it('postSync_referenced_by_exactly_one_non_test_module', () => {
+    const sources = walk(SRC_DIR).filter(
+      (f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f),
+    )
+    expect(sources.length).toBeGreaterThan(0)
+
+    const referencing = sources
+      .filter((f) => /\bpostSync\b/.test(fs.readFileSync(f, 'utf8')))
+      .map((f) => path.relative(SRC_DIR, f))
+      .sort()
+
+    // api.ts defines postSync; GateModal.tsx (the confirm handler) is the one
+    // and only module allowed to call it.
+    expect(referencing).toEqual(['components/GateModal.tsx', 'lib/api.ts'])
+  })
+})

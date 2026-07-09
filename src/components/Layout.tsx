@@ -2,13 +2,14 @@ import clsx from 'clsx'
 import { useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
-  Rocket, FolderTree, Upload as UploadIcon, Sparkles,
+  Rocket, FolderTree, Upload as UploadIcon, Sparkles, MessagesSquare,
   PanelLeftClose, PanelLeftOpen, Compass, BarChart3, type LucideIcon,
 } from 'lucide-react'
 import { useDataset } from '../lib/dataset'
 import { startTour, buildTourSteps } from '../lib/tour'
 
 const nav: { to: string; label: string; Icon: LucideIcon; end?: boolean }[] = [
+  { to: '/sessions', label: 'Sessions', Icon: MessagesSquare },
   { to: '/quickstart', label: 'Quick start', Icon: Rocket },
   { to: '/showcase', label: 'Feature showcase', Icon: Sparkles },
   { to: '/tasks', label: 'Tasks', Icon: FolderTree },

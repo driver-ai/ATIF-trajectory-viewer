@@ -395,7 +395,8 @@ export default function TrajectoryViewer() {
               ['artifacts', `Changes${run.artifacts?.length ? ` (${run.artifacts.length})` : ''}`],
               ['aft', 'AFT'],
               ['labels', 'Label/Note'],
-            ] as const).map(([p, lbl]) => (
+              // AFT judging targets benchmark runs; hide it for capture sessions.
+            ] as const).filter(([p]) => p !== 'aft' || !run.sessionId).map(([p, lbl]) => (
               <button
                 key={p}
                 data-tour={`tab-${p}`}

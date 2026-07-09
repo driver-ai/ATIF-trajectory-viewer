@@ -106,6 +106,12 @@ const EDIT_RE = /(^|_)(edit|write|replace|str_replace|write_file|create_file|edi
 // write itself carries no literal content) and to seed str_replace edits.
 const READ_RE = /(^|_)(read|read_file|cat|view|view_file|open_file|show_file|get_file)(_|$)/i
 
+/** Redirect targets that aren't real files: fd duplications (`2>&1`, `>&2`)
+ *  and /dev/ pseudo-devices (`2>/dev/null`) — never part of the agent FS. */
+function isPseudoTarget(path: string): boolean {
+  return path.startsWith('&') || path.startsWith('/dev/')
+}
+
 /** A bare `cat FILE` (no pipe / redirect / chaining) whose output is the whole
  *  file. Returns the path, or null if the command isn't a single-file cat. */
 function matchCatRead(cmd: string): string | null {
@@ -201,7 +207,7 @@ export function parseShellWrites(command: string): ShellWrite[] {
       let body = stripQuotes(ep[2].trim())
       if (ep[1] === 'echo') body = body + '\n'
       else body = body.replace(/\\n/g, '\n') // printf interprets \n
-      out.push({ path, op: append ? 'append' : 'create', content: body })
+      if (!isPseudoTarget(path)) out.push({ path, op: append ? 'append' : 'create', content: body })
       continue
     }
 
@@ -210,7 +216,8 @@ export function parseShellWrites(command: string): ShellWrite[] {
     if (tee) {
       const append = !!tee[1]
       for (const p of tee[2].split(/\s+/).filter(Boolean)) {
-        out.push({ path: stripQuotes(p), op: append ? 'append' : 'create' })
+        const path = stripQuotes(p)
+        if (!isPseudoTarget(path)) out.push({ path, op: append ? 'append' : 'create' })
       }
       continue
     }
@@ -256,9 +263,13 @@ export function parseShellWrites(command: string): ShellWrite[] {
     }
 
     // --- generic redirect:   <anything> > path  (content unknown) ---
-    const redirect = s.match(/(>>?)\s*(\S+)\s*$/)
+    // Drop fd duplications and /dev/ sinks before matching, so
+    // `cmd > out.txt 2>&1` records out.txt and `cmd 2>/dev/null` records nothing.
+    const sr = s.replace(/\d*>&\d+/g, '').replace(/\d*>>?\s*\/dev\/\S+/g, '').trimEnd()
+    const redirect = sr.match(/(>>?)\s*(\S+)\s*$/)
     if (redirect) {
-      out.push({ path: stripQuotes(redirect[2]), op: redirect[1] === '>>' ? 'append' : 'create' })
+      const path = stripQuotes(redirect[2])
+      if (!isPseudoTarget(path)) out.push({ path, op: redirect[1] === '>>' ? 'append' : 'create' })
       continue
     }
   }
