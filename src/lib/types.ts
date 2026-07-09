@@ -76,6 +76,30 @@ export interface Mutation {
   detail?: string
 }
 
+/** Span type for the tree inspector (system = subagent boundary markers). */
+export type SpanKind = 'llm' | 'tool' | 'general' | 'system'
+
+export interface GraphNode {
+  id: string
+  label: string
+  kind: string
+  trajId?: string
+}
+
+export interface GraphEdge {
+  from: string
+  to: string
+  label?: string
+}
+
+/** Synthesized subagent-spawn DAG. Delivered in the /runs/<id>.json detail
+ *  payload (merged onto the run in TrajectoryViewer), NOT on the dataset.json
+ *  run object; consumed by the plan-05 graph panel. */
+export interface AgentGraph {
+  nodes: GraphNode[]
+  edges: GraphEdge[]
+}
+
 export interface Step {
   index: number
   role: StepRole
@@ -84,12 +108,28 @@ export interface Step {
   toolCalls?: ToolCall[] | null
   observation?: string | null
   toolName?: string | null
-  tokens?: { prompt?: number; completion?: number } | null
+  tokens?: { prompt?: number; completion?: number; cached?: number | null } | null
   timestamp?: string | null
   /** Elapsed seconds from the run's first step (when real timestamps exist). */
   tSec?: number | null
   mutations?: Mutation[] | null
   edits?: Edit[] | null
+  // --- payload v2 (subagent hierarchy) — additive/optional. Pre-v2 payloads and
+  //     benchmark runs omit these; every read must degrade. See plans 03/04. ---
+  /** ATIF `step_id` — stable per-step identity (annotation anchor). */
+  stepId?: number | null
+  /** Owning subagent `trajectory_id`; root steps carry `trajId = session_id`. */
+  trajId?: string
+  /** Nesting depth (0 = root); drives tree indentation. */
+  depth?: number
+  /** Array position (0-based) of the parent step within the same payload — NOT
+   *  `step.index` (which diverges after MAX_STEPS capping); `null` for roots. */
+  parentIndex?: number | null
+  spanKind?: SpanKind
+  /** Per-step model name (scrubbed). */
+  model?: string | null
+  /** Curated allow-list metadata (scrubbed, never raw `extra`). */
+  metadata?: Record<string, unknown> | null
 }
 
 export interface GradeSubscore {
@@ -161,6 +201,13 @@ export interface Run {
   firstSeen?: string | null
   lastSeen?: string | null
   costUsd?: number | null
+  /** Subagent-spawn DAG. Arrives in the /runs/<id>.json detail payload and is
+   *  merged onto the run in TrajectoryViewer (Task 7) — NOT present on the
+   *  dataset.json run object. Consumed by the plan-05 graph panel. */
+  agentGraph?: AgentGraph
+  /** Session thread key (branch-derived label in the UI); list-level field on
+   *  the dataset.json run. */
+  groupKey?: string | null
 }
 
 /** Curated 1–2 entries per vendor, baked at ingest time, so the Showcase page
