@@ -1,5 +1,7 @@
 /** Same-origin client for the local capture backend (`/api/*`). */
 
+import type { Aggregation } from './types'
+
 export interface ScanCounts {
   session_id: string
   by_type: Record<string, number>
@@ -59,4 +61,11 @@ export async function postSync(sessionIds: string[]): Promise<{ results: SyncRes
     body: JSON.stringify({ session_ids: sessionIds, confirm: true }),
   })
   return parseOk<{ results: SyncResult[] }>(res, 'sync')
+}
+
+/** Contract B (plan 02, plugin-side) — index-only + ledger aggregation across
+ *  all three tabs (Threads/Traces/Spans) in one payload; `cache: 'no-store'`
+ *  so a stale browser cache never masks a post-sync refresh. */
+export async function fetchAggregation(): Promise<Aggregation> {
+  return parseOk<Aggregation>(await fetch('/api/aggregation', { cache: 'no-store' }), 'aggregation')
 }

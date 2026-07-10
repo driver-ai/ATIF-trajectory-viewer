@@ -3,6 +3,8 @@
 // (ATIF trajectories, Harbor task dirs, OpenAI-messages rollouts) into public/dataset.json.
 // ---------------------------------------------------------------------------
 
+import type { SyncStatus } from './theme'
+
 export type RunFormat = 'atif' | 'snorkel' | 'harbor' | 'fleet'
 export type RunStatus = 'passed' | 'failed' | 'partial' | 'error' | 'completed'
 export type StepRole = 'user' | 'agent' | 'assistant' | 'system' | 'tool'
@@ -274,4 +276,44 @@ export interface HumanLabel {
   note: string
   author: string
   createdAt: string
+}
+
+// --- Contract B: GET /api/aggregation (plan 06) ----------------------------
+// SyncStatus imported from plan 04's single source (theme.ts, DEC-016) above —
+// not redeclared here.
+
+export interface HistogramBucket {
+  date: string
+  count: number
+}
+
+export interface TabStats {
+  count: number
+  countDeltaWeek: number
+  errorRate: number | null
+  errorRateDeltaPp?: number
+  avgDurationSec: number | null
+  totalCostUsd: number | null
+  histogram: { buckets: HistogramBucket[]; max: number }
+}
+
+export interface ThreadRollup {
+  threadKey: string
+  codebase: string | null
+  branch: string | null
+  sessionCount: number
+  stepCount: number
+  durationSec: number | null
+  tokensTotal: number | null
+  costUsd: number | null
+  lastActiveAt: string | null
+  syncStatus: SyncStatus
+  annotationsSynced: boolean
+}
+
+export interface Aggregation {
+  generatedAt: string
+  windowDays: number
+  tabs: { threads: TabStats; traces: TabStats; spans: TabStats }
+  threadRollups: ThreadRollup[]
 }
