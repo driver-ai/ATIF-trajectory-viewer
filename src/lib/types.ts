@@ -317,3 +317,30 @@ export interface Aggregation {
   tabs: { threads: TabStats; traces: TabStats; spans: TabStats }
   threadRollups: ThreadRollup[]
 }
+
+// --- Contract C: GET /api/spans (plan 07) ----------------------------------
+
+export type SpanType = 'llm_call' | 'tool' | 'subagent' | 'general'
+
+export interface Span {
+  sessionId: string
+  spanIndex: number
+  startTime: string | null
+  input: string | null
+  output: string | null
+  error: string | null
+  name: string | null
+  type: SpanType
+  durationSec: number | null
+  costUsd: number | null
+  tag: 'linked' | 'unlinked' | null
+}
+
+export interface SpansPage {
+  spans: Span[]
+  offset: number
+  limit: number
+  total: number | null
+  showingFrom: number | null
+  showingTo: number | null
+}

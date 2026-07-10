@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { ApiError, fetchAggregation, fetchScan, postSync } from './api'
+import { ApiError, fetchAggregation, fetchScan, fetchSpans, postSync } from './api'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -151,6 +151,80 @@ describe('api client', () => {
     })
     vi.stubGlobal('fetch', dead)
     const netErr = await fetchAggregation().catch((e: unknown) => e)
+    expect(netErr).toBeInstanceOf(TypeError)
+    expect(netErr).not.toBeInstanceOf(ApiError)
+    expect((netErr as Error).message).toBe('fetch failed')
+  })
+
+  it('fetchSpans_builds_query_and_parses_contract_c', async () => {
+    // Happy path: builds `?offset=&limit=` only (no `session`) — parses the
+    // Contract C SpansPage payload from a same-origin, cache-busted GET.
+    const spansBody = {
+      spans: [
+        {
+          sessionId: 'abc',
+          spanIndex: 0,
+          startTime: '2026-07-10T00:00:00Z',
+          input: 'do the thing',
+          output: 'done',
+          error: null,
+          name: 'tool_call',
+          type: 'tool',
+          durationSec: 1.2,
+          costUsd: 0.01,
+          tag: 'linked',
+        },
+      ],
+      offset: 0,
+      limit: 50,
+      total: 1,
+      showingFrom: 1,
+      showingTo: 1,
+    }
+    const spansOk = vi.fn(async (_input: unknown, _init?: RequestInit) => {
+      return new Response(JSON.stringify(spansBody), { status: 200 })
+    })
+    vi.stubGlobal('fetch', spansOk)
+    await expect(fetchSpans(0, 50)).resolves.toEqual(spansBody)
+    expect(spansOk).toHaveBeenCalledTimes(1)
+    const [spansUrl, spansInit] = spansOk.mock.calls[0]
+    // Exact relative URL — no BASE_URL, no absolute origin.
+    expect(spansUrl).toBe('/api/spans?offset=0&limit=50')
+    expect(spansInit?.cache).toBe('no-store')
+    // `type`/`q` are intentionally absent — the server ignores them entirely
+    // (Contract C, DEC-010); they live only in filterSpansClientSide (a later
+    // task), never in this fetcher's query-building.
+    const spansUrlParams = new URLSearchParams(String(spansUrl).split('?')[1])
+    expect(spansUrlParams.has('type')).toBe(false)
+    expect(spansUrlParams.has('q')).toBe(false)
+    expect(spansUrlParams.has('session')).toBe(false)
+
+    // `session` rides along ONLY when the fast-path filter is explicitly set.
+    const spansSessionOk = vi.fn(async (_input: unknown, _init?: RequestInit) => {
+      return new Response(JSON.stringify(spansBody), { status: 200 })
+    })
+    vi.stubGlobal('fetch', spansSessionOk)
+    await expect(fetchSpans(0, 50, { session: 'abc' })).resolves.toEqual(spansBody)
+    expect(spansSessionOk.mock.calls[0][0]).toBe('/api/spans?offset=0&limit=50&session=abc')
+
+    // Non-OK response -> ApiError with structured .status + body slice in message.
+    const unavailable = vi.fn(async (_input: unknown, _init?: RequestInit) => {
+      return new Response('spans backend unavailable', { status: 503 })
+    })
+    vi.stubGlobal('fetch', unavailable)
+    const err503 = await fetchSpans(0, 50).catch((e: unknown) => e)
+    expect(err503).toBeInstanceOf(ApiError)
+    expect((err503 as ApiError).status).toBe(503)
+    expect((err503 as ApiError).message).toContain('503')
+    expect((err503 as ApiError).message).toContain('spans backend unavailable')
+
+    // Rejected fetch (network TypeError — dead backend) propagates as a
+    // NON-ApiError, same as fetchScan/postSync/fetchAggregation's network path.
+    const dead = vi.fn(async (_input: unknown, _init?: RequestInit) => {
+      throw new TypeError('fetch failed')
+    })
+    vi.stubGlobal('fetch', dead)
+    const netErr = await fetchSpans(0, 50).catch((e: unknown) => e)
     expect(netErr).toBeInstanceOf(TypeError)
     expect(netErr).not.toBeInstanceOf(ApiError)
     expect((netErr as Error).message).toBe('fetch failed')

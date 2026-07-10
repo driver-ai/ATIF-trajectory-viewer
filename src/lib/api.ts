@@ -1,6 +1,6 @@
 /** Same-origin client for the local capture backend (`/api/*`). */
 
-import type { Aggregation } from './types'
+import type { Aggregation, SpansPage } from './types'
 
 export interface ScanCounts {
   session_id: string
@@ -68,4 +68,20 @@ export async function postSync(sessionIds: string[]): Promise<{ results: SyncRes
  *  so a stale browser cache never masks a post-sync refresh. */
 export async function fetchAggregation(): Promise<Aggregation> {
   return parseOk<Aggregation>(await fetch('/api/aggregation', { cache: 'no-store' }), 'aggregation')
+}
+
+/** Contract C (plan 07, plugin-side) — paginated spans list for the Spans tab.
+ *  `type`/`q` are intentionally absent from the query: the server ignores them
+ *  entirely (DEC-010) — those filters are applied client-side (see
+ *  filterSpansClientSide). `session` is the one server-side fast path, carried
+ *  only when a caller drills into a single session's spans. */
+export async function fetchSpans(
+  offset: number,
+  limit: number,
+  filters?: { session?: string },
+): Promise<SpansPage> {
+  const q = new URLSearchParams({ offset: String(offset), limit: String(limit) })
+  if (filters?.session) q.set('session', filters.session)
+  const res = await fetch(`/api/spans?${q}`, { cache: 'no-store' })
+  return parseOk<SpansPage>(res, 'spans')
 }
