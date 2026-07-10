@@ -208,6 +208,13 @@ export interface Run {
   /** Session thread key (branch-derived label in the UI); list-level field on
    *  the dataset.json run. */
   groupKey?: string | null
+  /** Cross-plan list-side fields (DEC-014). Additive/optional — not yet read
+   *  by any consumer in this plan; downstream plans (05/06/07) populate and
+   *  consume them. */
+  errorCount?: number | null
+  tokensTotal?: number | null
+  firstMessage?: string | null
+  annotationsSynced?: boolean
 }
 
 /** Curated 1–2 entries per vendor, baked at ingest time, so the Showcase page
