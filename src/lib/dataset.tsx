@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
-import type { AgentMetrics, Dataset, Run, Stat, Step } from './types'
+import type { AgentGraph, AgentMetrics, Dataset, Run, Stat, Step } from './types'
 import { TOUR_BUNDLE, TOUR_VENDOR_ID } from './tourTask'
 
 export interface UploadBundle {
@@ -87,7 +87,7 @@ export function useDatasetStore(): Store {
 // scripts/ingest.py) so dataset.json stays small. We fetch a run's steps the
 // first time its trajectory opens and cache the result for the session.
 
-interface RunPayload { steps: Step[]; verifierLog: string | null; truncated?: boolean }
+interface RunPayload { steps: Step[]; verifierLog: string | null; truncated?: boolean; agentGraph?: AgentGraph }
 const payloadCache = new Map<string, RunPayload>()
 const payloadInflight = new Map<string, Promise<RunPayload>>()
 
@@ -105,8 +105,10 @@ export function loadRunPayload(run: Run): Promise<RunPayload> {
   if (inflight) return inflight
   const p: Promise<RunPayload> = fetch(`${import.meta.env.BASE_URL}runs/${run.id}.json`)
     .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() })
-    .then((j: { steps?: Step[]; verifierLog?: string | null; truncated?: boolean }) => {
-      const payload: RunPayload = { steps: j.steps ?? [], verifierLog: j.verifierLog ?? null, truncated: j.truncated ?? false }
+    .then((j: { steps?: Step[]; verifierLog?: string | null; truncated?: boolean; agentGraph?: AgentGraph }) => {
+      // agentGraph rides in the /runs/<id>.json detail (DEC-023); parse it here so
+      // TrajectoryViewer can merge it onto `erun` for plan 05's graph panel (G1).
+      const payload: RunPayload = { steps: j.steps ?? [], verifierLog: j.verifierLog ?? null, truncated: j.truncated ?? false, agentGraph: j.agentGraph ?? undefined }
       // Cache/cleanup only while this fetch is still the current one — a
       // reload() clears the inflight map, and a superseded response must not
       // repopulate the caches with stale steps.
@@ -125,6 +127,9 @@ export function useRunSteps(run: Run | undefined | null): {
   verifierLog: string | null
   /** True when the payload was capped server-side (MAX_STEPS) — the transcript is incomplete. */
   truncated: boolean
+  /** Synthesized subagent-spawn DAG from the /runs detail; `undefined` when absent.
+   *  Merged onto `erun` in TrajectoryViewer (G1) so plan 05 reads `erun.agentGraph`. */
+  agentGraph: AgentGraph | undefined
   loading: boolean
   error: string | null
 } {
@@ -150,7 +155,7 @@ export function useRunSteps(run: Run | undefined | null): {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [run?.id])
 
-  return { steps: payload.steps, verifierLog: payload.verifierLog, truncated: payload.truncated ?? false, loading, error }
+  return { steps: payload.steps, verifierLog: payload.verifierLog, truncated: payload.truncated ?? false, agentGraph: payload.agentGraph, loading, error }
 }
 
 // --- lookups ---------------------------------------------------------------

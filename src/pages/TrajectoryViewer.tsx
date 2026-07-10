@@ -8,6 +8,7 @@ import GradePanel from '../components/GradePanel'
 import Markdown from '../components/Markdown'
 import EnvironmentStage from '../components/EnvironmentStage'
 import SpanTree from '../components/SpanTree'
+import Inspector from '../components/Inspector'
 import { stepTitle } from '../lib/spantree'
 import CodeBlock from '../components/CodeBlock'
 import { ArcGridView, tryParseArcGrids } from '../components/ArcGrid'
@@ -145,7 +146,7 @@ export default function TrajectoryViewer() {
   // Trajectories are externalized to public/runs/<id>.json and lazy-loaded the
   // first time a run opens (inline for uploaded & tour runs).
   const runForSteps = data?.runs.find((x) => x.id === runId)
-  const { steps: loadedSteps, verifierLog, error: stepsError } = useRunSteps(runForSteps)
+  const { steps: loadedSteps, verifierLog, agentGraph, error: stepsError } = useRunSteps(runForSteps)
 
   // Deep-link a step via ?step=N (used by the guided tour and shareable links).
   const [searchParams] = useSearchParams()
@@ -159,7 +160,7 @@ export default function TrajectoryViewer() {
     const n = Number(stepParam)
     if (Number.isFinite(n) && n >= 0) setActiveStep(Math.floor(n))
   }, [stepParam])
-  const [panel, setPanel] = useState<'step' | 'artifacts' | 'analysis' | 'aft' | 'labels'>('step')
+  const [panel, setPanel] = useState<'step' | 'artifacts' | 'analysis' | 'aft' | 'labels' | 'inspector'>('step')
   const [aftSteps, setAftSteps] = useState<Set<number>>(new Set())
   const [labels, setLabels] = useState<HumanLabel[]>([])
   const [noteDraft, setNoteDraft] = useState('')
@@ -219,7 +220,10 @@ export default function TrajectoryViewer() {
     return <Loading />
   }
   // The run object the viewer renders, with its (lazy-loaded) steps populated.
-  const erun: Run = { ...run, steps: loadedSteps }
+  // agentGraph is merged on EXPLICITLY (G1) — it arrives in the /runs detail
+  // (DEC-023), not on the dataset.json run; plan 05's graph panel reads
+  // `erun.agentGraph`, so it must ride the run, not stay a useRunSteps sibling.
+  const erun: Run = { ...run, steps: loadedSteps, agentGraph }
 
   // Metric-only runs ship aggregate numbers but no trajectory.
   if (erun.steps.length === 0) {
@@ -255,6 +259,24 @@ export default function TrajectoryViewer() {
   }
 
   const step = erun.steps[Math.min(activeStep, erun.steps.length - 1)]
+
+  // Right-rail matrix by run type: session runs get the Opik Inspector
+  // (Messages/Details) + the preserved Label/Note tab; benchmark/non-session
+  // runs keep the legacy Step/Reward/Changes/AFT rail. DEC-009 (AFT hidden for
+  // sessions) is preserved by omitting AFT from the session tab set.
+  const isSession = run.sessionId != null
+  const railTabs: [typeof panel, string][] = isSession
+    ? [['inspector', 'Inspector'], ['labels', 'Label/Note']]
+    : [
+        ['step', 'Step'],
+        ['analysis', 'Reward & Verifier log'],
+        ['artifacts', `Changes${run.artifacts?.length ? ` (${run.artifacts.length})` : ''}`],
+        ['aft', 'AFT'],
+        ['labels', 'Label/Note'],
+      ]
+  // `panel` persists across runs; fall back to the first valid tab when the
+  // sticky selection isn't offered for this run type (e.g. 'aft' → session run).
+  const activePanel = railTabs.some(([p]) => p === panel) ? panel : railTabs[0][0]
 
   function upsertLabel(patch: Partial<HumanLabel>) {
     setLabels((prev) => {
@@ -372,14 +394,7 @@ export default function TrajectoryViewer() {
         <Panel defaultSize={28} minSize={16}>
         <div className="flex h-full flex-col overflow-hidden border-l border-ink-700">
           <div data-tour="rail-tabs" className="flex border-b border-ink-700">
-            {([
-              ['step', 'Step'],
-              ['analysis', 'Reward & Verifier log'],
-              ['artifacts', `Changes${run.artifacts?.length ? ` (${run.artifacts.length})` : ''}`],
-              ['aft', 'AFT'],
-              ['labels', 'Label/Note'],
-              // AFT judging targets benchmark runs; hide it for capture sessions.
-            ] as const).filter(([p]) => p !== 'aft' || !run.sessionId).map(([p, lbl]) => (
+            {railTabs.map(([p, lbl]) => (
               <button
                 key={p}
                 data-tour={`tab-${p}`}
@@ -387,19 +402,22 @@ export default function TrajectoryViewer() {
                 title={lbl}
                 className={clsx(
                   'flex-1 px-1.5 py-2.5 text-center text-[11px] font-medium leading-tight transition-colors',
-                  panel === p ? 'bg-ink-800 text-white' : 'text-zinc-500 hover:text-zinc-300',
+                  activePanel === p ? 'bg-ink-800 text-white' : 'text-zinc-500 hover:text-zinc-300',
                 )}
               >
                 {lbl}
               </button>
             ))}
           </div>
-          <div data-tour="rail-content" className="flex-1 overflow-y-auto p-4">
-            {panel === 'step' ? (
+          {/* Inspector fills its pane (own header/tabs/scroll); other panels keep the padded scroll box. */}
+          <div data-tour="rail-content" className={activePanel === 'inspector' ? 'min-h-0 flex-1' : 'flex-1 overflow-y-auto p-4'}>
+            {activePanel === 'inspector' ? (
+              <Inspector steps={erun.steps} activeStep={activeStep} run={erun} />
+            ) : activePanel === 'step' ? (
               <StepPanel step={step} />
-            ) : panel === 'analysis' ? (
+            ) : activePanel === 'analysis' ? (
               <GradePanel grade={run.grade} failureReason={run.failureReason} verifierLog={verifierLog} />
-            ) : panel === 'aft' ? (
+            ) : activePanel === 'aft' ? (
               <AftPanel
                 run={erun}
                 task={task}
@@ -409,7 +427,7 @@ export default function TrajectoryViewer() {
                 onJumpToStep={(i) => { setPlaying(false); setActiveStep(i) }}
                 onReport={handleAftReport}
               />
-            ) : panel === 'artifacts' ? (
+            ) : activePanel === 'artifacts' ? (
               <RunArtifacts run={erun} activeStep={activeStep} onJump={(i) => { setPlaying(false); setActiveStep(i) }} />
             ) : (
               <div className="space-y-4">
