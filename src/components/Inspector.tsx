@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import clsx from 'clsx'
 import { ChevronDown, ChevronRight, Clock, Cpu, DollarSign, Hash, Timer, Zap } from 'lucide-react'
 import Markdown from './Markdown'
@@ -8,7 +8,15 @@ import { Bubble, Divider, Field, SmartContent, prettyJson } from './stepRender'
 import { SUBAGENT_PREFIX } from './SessionTranscript'
 import { deriveDurations, spanKindClass, spanKindGlyph } from '../lib/spantree'
 import { fmtCost, fmtSpanDuration, fmtTokens, prettyModel } from '../lib/format'
-import { anchorFor, type AnnotationDoc, type StepAnchor, type StepLabel } from '../lib/annotations'
+import {
+  anchorFor,
+  scanAnnotations,
+  syncAnnotations,
+  type AnnotationDoc,
+  type StepAnchor,
+  type StepLabel,
+} from '../lib/annotations'
+import type { AnnotationsSyncResult, ScanCounts } from '../lib/api'
 import type { Run, Step } from '../lib/types'
 
 // ---------------------------------------------------------------------------
@@ -141,7 +149,7 @@ export function Inspector({ steps, activeStep, run, annotations }: InspectorProp
 
       <div className="flex-1 overflow-y-auto p-4">
         {tab === 'feedback' && annotations ? (
-          <FeedbackTab steps={steps} pos={pos} annotations={annotations} />
+          <FeedbackTab steps={steps} pos={pos} run={run} annotations={annotations} />
         ) : tab === 'details' ? (
           <DetailsTab step={step} />
         ) : (
@@ -408,10 +416,12 @@ function sameAnchor(a: StepAnchor, b: StepAnchor): boolean {
 function FeedbackTab({
   steps,
   pos,
+  run,
   annotations,
 }: {
   steps: Step[]
   pos: number
+  run: Run
   annotations: InspectorAnnotations
 }): JSX.Element {
   const step = steps[pos]
@@ -477,6 +487,179 @@ function FeedbackTab({
           })}
         </div>
       </div>
+
+      <SyncAnnotations run={run} doc={annotations.doc} />
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Sync annotations to S3 — the Feedback-tab egress action (capture-viewer
+// DEC-013/DEC-032/DEC-033). Deliberately SEPARATE from the trajectory gate modal:
+// annotations upload as a sibling object next to the already-synced trajectory.
+// Two-step confirm — the note-PII scan counts are fetched BEFORE any egress
+// (DEC-031) and shown with the standing honest-gate caveat; the upload runs only
+// on explicit confirm, via the exported dispatchers (the primitives stay pinned to
+// lib/annotations.ts — G4). Disabled unless the trajectory itself is synced (no
+// orphan annotation objects); re-arms after edits since the ledger row is
+// last-write-wins.
+// ---------------------------------------------------------------------------
+
+/** Per-status copy for why the action is disabled (capture-viewer DEC-034). */
+const SYNC_DISABLED_COPY: Record<'pending' | 'missing', string> = {
+  pending: 'Sync the trajectory first',
+  missing:
+    'Trajectory artifact missing — annotations stay local until it re-syncs',
+}
+
+/** Signature over the doc's mutable fields — changes when a label/tag is edited,
+ *  so a stale confirm/result state re-arms for an LWW re-sync. */
+function docSignature(doc: AnnotationDoc): string {
+  return JSON.stringify({ s: doc.stepLabels, r: doc.runLabels, t: doc.tags })
+}
+
+type SyncPhase = 'idle' | 'confirming' | 'syncing' | 'done'
+
+function SyncAnnotations({ run, doc }: { run: Run; doc: AnnotationDoc }): JSX.Element | null {
+  const sessionId = run.sessionId
+  const [phase, setPhase] = useState<SyncPhase>('idle')
+  const [counts, setCounts] = useState<ScanCounts | null>(null)
+  const [result, setResult] = useState<AnnotationsSyncResult | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const sig = docSignature(doc)
+
+  // Re-arm on any edit: an LWW re-sync is expected once the doc changes, so a
+  // prior confirm/result state must not linger.
+  useEffect(() => {
+    setPhase('idle')
+    setCounts(null)
+    setResult(null)
+    setError(null)
+  }, [sig])
+
+  // Only session runs reach the Feedback tab, but guard the id defensively.
+  if (sessionId == null) return null
+
+  const synced = run.syncStatus === 'synced'
+
+  const beginConfirm = async () => {
+    setError(null)
+    try {
+      const c = await scanAnnotations(sessionId)
+      setCounts(c)
+      setPhase('confirming')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'scan failed')
+    }
+  }
+
+  const confirmSync = async () => {
+    setPhase('syncing')
+    setError(null)
+    try {
+      setResult(await syncAnnotations(sessionId))
+      setPhase('done')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'sync failed')
+      setPhase('idle')
+    }
+  }
+
+  return (
+    <div className="border-t border-ink-700 pt-4">
+      <div className="mb-2 text-xs uppercase tracking-wide text-zinc-500">Sync annotations</div>
+
+      {!synced ? (
+        <p className="text-sm text-zinc-600">
+          {run.syncStatus === 'missing'
+            ? SYNC_DISABLED_COPY.missing
+            : SYNC_DISABLED_COPY.pending}
+        </p>
+      ) : phase === 'confirming' && counts ? (
+        <div className="space-y-3">
+          <ScanCountsView counts={counts} />
+          <p className="text-xs text-amber-300/90">
+            Heads up: the scan does <strong>not</strong> detect names / usernames or
+            home-directory paths. Labels deliberately carry the git author name for
+            attribution.
+          </p>
+          <div className="grid grid-cols-2 gap-2">
+            <button type="button" className="btn-ghost justify-center" onClick={() => setPhase('idle')}>
+              Cancel
+            </button>
+            <button type="button" className="btn-primary justify-center" onClick={confirmSync}>
+              Confirm sync
+            </button>
+          </div>
+        </div>
+      ) : phase === 'syncing' ? (
+        <button type="button" className="btn-primary w-full justify-center" disabled>
+          Syncing…
+        </button>
+      ) : phase === 'done' && result ? (
+        <SyncResultView result={result} onResync={beginConfirm} />
+      ) : (
+        <>
+          <button type="button" className="btn-primary w-full justify-center" onClick={beginConfirm}>
+            Sync annotations to S3
+          </button>
+          {error && <p className="mt-2 text-xs text-rose-300">{error}</p>}
+        </>
+      )}
+    </div>
+  )
+}
+
+/** Counts-only note-PII disclosure shown before the confirm (capture-viewer
+ *  DEC-031) — never snippets or locations, only by-type totals. */
+function ScanCountsView({ counts }: { counts: ScanCounts }): JSX.Element {
+  const entries = Object.entries(counts.by_type)
+  return (
+    <div>
+      <div className="mb-1 text-xs text-zinc-500">Pre-sync scan of notes &amp; tags:</div>
+      {entries.length === 0 ? (
+        <p className="text-sm text-zinc-400">No detectable PII patterns in notes or tags.</p>
+      ) : (
+        <ul className="space-y-1">
+          {entries.map(([type, n]) => (
+            <li key={type} className="flex items-center justify-between text-sm">
+              <span className="text-zinc-300">{type}</span>
+              <span className="text-zinc-500">{n}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+/** Result state — key tail + etag on success (noop when the sha was unchanged),
+ *  an actionable error otherwise; both offer a re-run. */
+function SyncResultView({
+  result,
+  onResync,
+}: {
+  result: AnnotationsSyncResult
+  onResync: () => void
+}): JSX.Element {
+  if (!result.ok) {
+    return (
+      <div className="space-y-2">
+        <p className="text-xs text-rose-300">Sync failed: {result.error ?? 'unknown error'}</p>
+        <button type="button" className="btn-primary w-full justify-center" onClick={onResync}>
+          Retry
+        </button>
+      </div>
+    )
+  }
+  const keyTail = result.s3_key ? result.s3_key.split('/').slice(-2).join('/') : null
+  return (
+    <div className="space-y-1 text-xs">
+      <p className="text-emerald-300">
+        {result.noop ? 'Already up to date — no changes to sync.' : 'Annotations synced ✓'}
+      </p>
+      {keyTail && <p className="font-mono text-zinc-500">…/{keyTail}</p>}
+      {result.etag && <p className="font-mono text-zinc-500">etag {result.etag}</p>}
     </div>
   )
 }

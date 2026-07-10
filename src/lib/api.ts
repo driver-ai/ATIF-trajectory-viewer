@@ -13,6 +13,19 @@ export interface SyncResult {
   error?: string
 }
 
+/** The annotations-sync route (`POST /api/sessions/<id>/annotations/sync`) returns
+ *  a FLAT single object — not the batch `{results}` of `/api/sync` — because it is
+ *  single-session (capture-viewer DEC-032). An unchanged sha rides back
+ *  `{ok:true, noop:true}`; an upload/KMS failure `{ok:false, error}` at 200
+ *  (continue-on-error), so only guard/transport failures (404/409/503) throw. */
+export interface AnnotationsSyncResult {
+  ok: boolean
+  s3_key?: string
+  etag?: string
+  noop?: boolean
+  error?: string
+}
+
 /** Thrown on any non-OK API response: `status` is structured (callers branch
  *  on 404/409/503 without parsing text) and the message carries the status
  *  plus a slice of the response body. Network-level failures (dead backend)

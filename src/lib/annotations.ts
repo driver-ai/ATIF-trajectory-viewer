@@ -6,6 +6,7 @@
 
 import type { Step } from './types'
 import { ApiError, parseOk } from './api'
+import type { AnnotationsSyncResult, ScanCounts } from './api'
 
 export interface StepAnchor {
   trajId: string | null
@@ -136,3 +137,44 @@ export async function saveAnnotations(
 ): Promise<AnnotationDoc> {
   return postAnnotations(sessionId, doc)
 }
+
+/** Egress primitive (GET) — un-exported; governance-pinned to this module. The
+ *  pre-egress note-PII counts for a session's annotation sidecar (capture-viewer
+ *  DEC-031), disclosed at the confirm affordance BEFORE any upload. Reuses
+ *  `parseOk`, so an unknown session (404) or server error surfaces as `ApiError`. */
+async function fetchAnnotationsScan(sessionId: string): Promise<ScanCounts> {
+  const res = await fetch(
+    `/api/sessions/${encodeURIComponent(sessionId)}/annotations/scan`,
+  )
+  return parseOk<ScanCounts>(res, 'annotations scan')
+}
+
+/** Egress primitive (POST, JSON Content-Type) — un-exported; governance-pinned to
+ *  this module. Triggers the S3 sibling upload with the strict `{confirm: true}`
+ *  body (capture-viewer DEC-032). The flat result rides straight back — an
+ *  upload/KMS failure is `ok:false` at 200 (parseOk returns it), so only a
+ *  guard/transport failure (404/409/503, or a dead backend) throws. */
+async function postAnnotationsSync(
+  sessionId: string,
+): Promise<AnnotationsSyncResult> {
+  const res = await fetch(
+    `/api/sessions/${encodeURIComponent(sessionId)}/annotations/sync`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ confirm: true }),
+    },
+  )
+  return parseOk<AnnotationsSyncResult>(res, 'annotations sync')
+}
+
+/** Public sync/scan dispatchers — the ONLY annotations-egress surface the Feedback
+ *  tab imports, so the primitives' referencing set stays exactly
+ *  ['lib/annotations.ts'] (G4, capture-viewer DEC-033 — mirrors
+ *  loadAnnotations/saveAnnotations over fetch/postAnnotations). */
+export const scanAnnotations = (sessionId: string): Promise<ScanCounts> =>
+  fetchAnnotationsScan(sessionId)
+
+export const syncAnnotations = (
+  sessionId: string,
+): Promise<AnnotationsSyncResult> => postAnnotationsSync(sessionId)
