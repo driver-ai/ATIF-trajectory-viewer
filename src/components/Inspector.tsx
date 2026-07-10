@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import clsx from 'clsx'
 import { ChevronDown, ChevronRight, Clock, Cpu, DollarSign, Hash, Timer, Zap } from 'lucide-react'
 import Markdown from './Markdown'
@@ -6,20 +6,11 @@ import CodeBlock from './CodeBlock'
 import { Pill } from './ui'
 import { Bubble, Divider, Field, SmartContent, prettyJson } from './stepRender'
 import { SUBAGENT_PREFIX } from './SessionTranscript'
+import GateModal from './GateModal'
+import { SyncPipeline } from './SyncPipeline'
 import { deriveDurations, spanKindClass, spanKindGlyph } from '../lib/spantree'
 import { fmtCost, fmtSpanDuration, fmtTokens, prettyModel } from '../lib/format'
-import {
-  anchorFor,
-  contentSignature,
-  rearmSyncPhase,
-  scanAnnotations,
-  syncAnnotations,
-  type AnnotationDoc,
-  type StepAnchor,
-  type StepLabel,
-  type SyncPhase,
-} from '../lib/annotations'
-import type { AnnotationsSyncResult, ScanCounts } from '../lib/api'
+import { anchorFor, type AnnotationDoc, type StepAnchor, type StepLabel } from '../lib/annotations'
 import type { Run, Step } from '../lib/types'
 import { DECISION_STYLES } from '../lib/theme'
 
@@ -426,6 +417,10 @@ function FeedbackTab({
   const labelable = step.stepId != null // DEC-028 — never label null-stepId markers
   const anchor = anchorFor(step)
   const cur = annotations.doc.stepLabels.find((l) => sameAnchor(l.anchor, anchor))
+  // Step 1 of the sync pipeline delegates to GateModal (`runs={[run]}`) — the
+  // sole pinned trajectory-upload call site (DEC-018); this component never
+  // uploads inline.
+  const [showGateModal, setShowGateModal] = useState(false)
 
   return (
     <div className="space-y-4">
@@ -486,175 +481,8 @@ function FeedbackTab({
         </div>
       </div>
 
-      <SyncAnnotations run={run} doc={annotations.doc} />
-    </div>
-  )
-}
-
-// ---------------------------------------------------------------------------
-// Sync annotations to S3 — the Feedback-tab egress action (capture-viewer
-// DEC-013/DEC-032/DEC-033). Deliberately SEPARATE from the trajectory gate modal:
-// annotations upload as a sibling object next to the already-synced trajectory.
-// Two-step confirm — the note-PII scan counts are fetched BEFORE any egress
-// (DEC-031) and shown with the standing honest-gate caveat; the upload runs only
-// on explicit confirm, via the exported dispatchers (the primitives stay pinned to
-// lib/annotations.ts — G4). Disabled unless the trajectory itself is synced (no
-// orphan annotation objects); re-arms after edits since the ledger row is
-// last-write-wins.
-// ---------------------------------------------------------------------------
-
-/** Per-status copy for why the action is disabled (capture-viewer DEC-034). */
-const SYNC_DISABLED_COPY: Record<'pending' | 'missing', string> = {
-  pending: 'Sync the trajectory first',
-  missing:
-    'Trajectory artifact missing — annotations stay local until it re-syncs',
-}
-
-function SyncAnnotations({ run, doc }: { run: Run; doc: AnnotationDoc }): JSX.Element | null {
-  const sessionId = run.sessionId
-  const [phase, setPhase] = useState<SyncPhase>('idle')
-  const [counts, setCounts] = useState<ScanCounts | null>(null)
-  const [result, setResult] = useState<AnnotationsSyncResult | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const sig = contentSignature(doc)
-
-  // Re-arm on a real content edit. `sig` (content-only) ignores the debounced
-  // save's timestamp re-stamp, so this fires only on a human edit — which
-  // invalidates the scan the user is looking at or has completed: drop a shown
-  // confirm panel AND a done result back to idle so the next sync re-scans the
-  // edited content before egress (DEC-031), never confirming against stale counts.
-  // `rearmSyncPhase` never interrupts an in-flight `syncing` — that egress is
-  // already committed. Clear the stale scan/result too (both unused while syncing).
-  useEffect(() => {
-    setPhase(rearmSyncPhase)
-    setCounts(null)
-    setResult(null)
-    setError(null)
-  }, [sig])
-
-  // Only session runs reach the Feedback tab, but guard the id defensively.
-  if (sessionId == null) return null
-
-  const synced = run.syncStatus === 'synced'
-
-  const beginConfirm = async () => {
-    setError(null)
-    try {
-      const c = await scanAnnotations(sessionId)
-      setCounts(c)
-      setPhase('confirming')
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'scan failed')
-    }
-  }
-
-  const confirmSync = async () => {
-    setPhase('syncing')
-    setError(null)
-    try {
-      setResult(await syncAnnotations(sessionId))
-      setPhase('done')
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'sync failed')
-      setPhase('idle')
-    }
-  }
-
-  return (
-    <div className="border-t border-ink-700 pt-4">
-      <div className="mb-2 text-xs uppercase tracking-wide text-zinc-500">Sync annotations</div>
-
-      {!synced ? (
-        <p className="text-sm text-zinc-600">
-          {run.syncStatus === 'missing'
-            ? SYNC_DISABLED_COPY.missing
-            : SYNC_DISABLED_COPY.pending}
-        </p>
-      ) : phase === 'confirming' && counts ? (
-        <div className="space-y-3">
-          <ScanCountsView counts={counts} />
-          <p className="text-xs text-amber-300/90">
-            Heads up: the scan does <strong>not</strong> detect names / usernames or
-            home-directory paths. Labels deliberately carry the git author name for
-            attribution.
-          </p>
-          <div className="grid grid-cols-2 gap-2">
-            <button type="button" className="btn-ghost justify-center" onClick={() => setPhase('idle')}>
-              Cancel
-            </button>
-            <button type="button" className="btn-primary justify-center" onClick={confirmSync}>
-              Confirm sync
-            </button>
-          </div>
-        </div>
-      ) : phase === 'syncing' ? (
-        <button type="button" className="btn-primary w-full justify-center" disabled>
-          Syncing…
-        </button>
-      ) : phase === 'done' && result ? (
-        <SyncResultView result={result} onResync={beginConfirm} />
-      ) : (
-        <>
-          <button type="button" className="btn-primary w-full justify-center" onClick={beginConfirm}>
-            Sync annotations to S3
-          </button>
-          {error && <p className="mt-2 text-xs text-rose-300">{error}</p>}
-        </>
-      )}
-    </div>
-  )
-}
-
-/** Counts-only note-PII disclosure shown before the confirm (capture-viewer
- *  DEC-031) — never snippets or locations, only by-type totals. */
-function ScanCountsView({ counts }: { counts: ScanCounts }): JSX.Element {
-  const entries = Object.entries(counts.by_type)
-  return (
-    <div>
-      <div className="mb-1 text-xs text-zinc-500">Pre-sync scan of notes &amp; tags:</div>
-      {entries.length === 0 ? (
-        <p className="text-sm text-zinc-400">No detectable PII patterns in notes or tags.</p>
-      ) : (
-        <ul className="space-y-1">
-          {entries.map(([type, n]) => (
-            <li key={type} className="flex items-center justify-between text-sm">
-              <span className="text-zinc-300">{type}</span>
-              <span className="text-zinc-500">{n}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  )
-}
-
-/** Result state — key tail + etag on success (noop when the sha was unchanged),
- *  an actionable error otherwise; both offer a re-run. */
-function SyncResultView({
-  result,
-  onResync,
-}: {
-  result: AnnotationsSyncResult
-  onResync: () => void
-}): JSX.Element {
-  if (!result.ok) {
-    return (
-      <div className="space-y-2">
-        <p className="text-xs text-rose-300">Sync failed: {result.error ?? 'unknown error'}</p>
-        <button type="button" className="btn-primary w-full justify-center" onClick={onResync}>
-          Retry
-        </button>
-      </div>
-    )
-  }
-  const keyTail = result.s3_key ? result.s3_key.split('/').slice(-2).join('/') : null
-  return (
-    <div className="space-y-1 text-xs">
-      <p className="text-emerald-300">
-        {result.noop ? 'Already up to date — no changes to sync.' : 'Annotations synced ✓'}
-      </p>
-      {keyTail && <p className="font-mono text-zinc-500">…/{keyTail}</p>}
-      {result.etag && <p className="font-mono text-zinc-500">etag {result.etag}</p>}
+      <SyncPipeline run={run} doc={annotations.doc} onOpenGate={() => setShowGateModal(true)} />
+      {showGateModal && <GateModal runs={[run]} onClose={() => setShowGateModal(false)} />}
     </div>
   )
 }
