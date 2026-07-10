@@ -5,6 +5,7 @@
  *  survives rolling re-captures that shift indices (DEC-025). */
 
 import type { Step } from './types'
+import { ApiError, parseOk } from './api'
 
 export interface StepAnchor {
   trajId: string | null
@@ -77,4 +78,60 @@ export function upsertStepLabel(
       ? doc.stepLabels.map((l, i) => (i === idx ? label : l))
       : [...doc.stepLabels, label]
   return { ...doc, stepLabels: next }
+}
+
+/** The empty doc a session run starts from when the backend has nothing (or is
+ *  unreachable) — labeling still works offline against it. */
+function emptyDoc(sessionId: string): AnnotationDoc {
+  return { version: 1, sessionId, stepLabels: [], runLabels: [], tags: [] }
+}
+
+/** Egress primitive (GET) — un-exported; governance-pinned to this module. Mirrors
+ *  `api.ts`'s discipline: reuse `parseOk`, which throws `ApiError` (carrying the
+ *  structured `.status`) on any non-OK response and lets a network reject propagate. */
+async function fetchAnnotations(sessionId: string): Promise<AnnotationDoc> {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/annotations`)
+  return parseOk<AnnotationDoc>(res, 'annotations')
+}
+
+/** Egress primitive (POST, JSON Content-Type) — un-exported; governance-pinned to
+ *  this module. Sends only the doc's mutable fields (stepLabels/runLabels/tags);
+ *  the server stamps author/updatedAt/version and returns the stored doc. */
+async function postAnnotations(
+  sessionId: string,
+  doc: AnnotationDoc,
+): Promise<AnnotationDoc> {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/annotations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      stepLabels: doc.stepLabels,
+      runLabels: doc.runLabels,
+      tags: doc.tags,
+    }),
+  })
+  return parseOk<AnnotationDoc>(res, 'annotations')
+}
+
+/** Public read dispatcher for a session run. Degrades so labeling works offline:
+ *  a 404 (unknown session) or a network reject (dead backend) yields an empty doc.
+ *  A real server error (500 / unreadable doc) surfaces so it isn't masked. */
+export async function loadAnnotations(sessionId: string): Promise<AnnotationDoc> {
+  try {
+    return await fetchAnnotations(sessionId)
+  } catch (e) {
+    if (e instanceof ApiError && e.status && e.status !== 404) throw e
+    return emptyDoc(sessionId)
+  }
+}
+
+/** Public write dispatcher for a session run (debounced by the caller). Bound to
+ *  the `sessionId` passed at call time — NOT a live ref — so a save queued for run
+ *  A never lands on run B after a switch (the cross-run bleed fix). Returns the
+ *  server's stored doc (server-stamped author/updatedAt/version). */
+export async function saveAnnotations(
+  sessionId: string,
+  doc: AnnotationDoc,
+): Promise<AnnotationDoc> {
+  return postAnnotations(sessionId, doc)
 }

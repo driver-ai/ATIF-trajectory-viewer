@@ -1,7 +1,12 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi, afterEach } from 'vitest'
 import type { Step } from './types'
+import { ApiError } from './api'
 import type { AnnotationDoc, StepAnchor, StepLabel } from './annotations'
-import { anchorFor, upsertStepLabel } from './annotations'
+import { anchorFor, upsertStepLabel, loadAnnotations } from './annotations'
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
 
 /** Fixture builder: steps carry only the fields each assertion exercises. */
 function step(fields: Partial<Step>): Step {
@@ -113,5 +118,71 @@ describe('upsertStepLabel', () => {
     const ol = overridden.stepLabels.find((x) => x.anchor.stepId === 1)
     expect(ol?.author).toBe('bob')
     expect(ol?.createdAt).toBe('T5')
+  })
+})
+
+describe('loadAnnotations', () => {
+  it('loadAnnotations_backend', async () => {
+    // Session run → backend GET parsed straight into an AnnotationDoc (mocked
+    // fetch, same idiom as api.test.ts). The server-stamped attribution
+    // (author/createdAt) round-trips untouched.
+    const stored: AnnotationDoc = {
+      version: 1,
+      sessionId: 'sess-1',
+      stepLabels: [
+        {
+          anchor: { trajId: 't-1', stepId: 1 },
+          decision: 'correct',
+          author: 'alice',
+          createdAt: 'T0',
+          updatedAt: 'T1',
+        },
+      ],
+      runLabels: [],
+      tags: ['reviewed'],
+    }
+    const getOk = vi.fn(async (_input: unknown, _init?: RequestInit) => {
+      return new Response(JSON.stringify(stored), { status: 200 })
+    })
+    vi.stubGlobal('fetch', getOk)
+
+    await expect(loadAnnotations('sess-1')).resolves.toEqual(stored)
+    expect(getOk).toHaveBeenCalledTimes(1)
+    expect(getOk.mock.calls[0][0]).toBe('/api/sessions/sess-1/annotations')
+  })
+
+  it('loadAnnotations_degrades_on_failure', async () => {
+    // Empty default doc the loader must synthesize when the backend can't serve.
+    const empty: AnnotationDoc = {
+      version: 1,
+      sessionId: 'sess-x',
+      stepLabels: [],
+      runLabels: [],
+      tags: [],
+    }
+
+    // (a) 404 (unknown session) → empty default doc; labeling still works. No throw.
+    const notFound = vi.fn(async (_input: unknown, _init?: RequestInit) => {
+      return new Response('no such session', { status: 404 })
+    })
+    vi.stubGlobal('fetch', notFound)
+    await expect(loadAnnotations('sess-x')).resolves.toEqual(empty)
+
+    // (b) Network reject (dead backend — fetch itself rejects) → empty default doc. No throw.
+    const dead = vi.fn(async (_input: unknown, _init?: RequestInit) => {
+      throw new TypeError('fetch failed')
+    })
+    vi.stubGlobal('fetch', dead)
+    await expect(loadAnnotations('sess-x')).resolves.toEqual(empty)
+
+    // (c) 500 (unreadable doc / real server error) → SURFACES (rejects). It must
+    // NOT be swallowed into the empty doc.
+    const boom = vi.fn(async (_input: unknown, _init?: RequestInit) => {
+      return new Response('boom', { status: 500 })
+    })
+    vi.stubGlobal('fetch', boom)
+    const err = await loadAnnotations('sess-x').catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(ApiError)
+    expect((err as ApiError).status).toBe(500)
   })
 })

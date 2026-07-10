@@ -27,7 +27,7 @@ export class ApiError extends Error {
   }
 }
 
-async function parseOk<T>(res: Response, label: string): Promise<T> {
+export async function parseOk<T>(res: Response, label: string): Promise<T> {
   if (!res.ok) {
     throw new ApiError(res.status, `${label} ${res.status}: ${(await res.text()).slice(0, 300)}`)
   }
