@@ -178,3 +178,38 @@ export const scanAnnotations = (sessionId: string): Promise<ScanCounts> =>
 export const syncAnnotations = (
   sessionId: string,
 ): Promise<AnnotationsSyncResult> => postAnnotationsSync(sessionId)
+
+// ---------------------------------------------------------------------------
+// Sync-action state logic (pure) — the Feedback-tab "Sync annotations" flow is a
+// two-step gate (scan → confirm → sync). Its re-arm decision is security-relevant
+// (DEC-031: the counts a user confirms against must reflect the content that will
+// egress), so it lives here as pure, unit-tested logic rather than inline in the
+// component.
+// ---------------------------------------------------------------------------
+
+export type SyncPhase = 'idle' | 'confirming' | 'syncing' | 'done'
+
+/** Signature over the HUMAN-AUTHORED content only (decisions/notes/tags + anchors)
+ *  — deliberately NOT author/createdAt/updatedAt/version, which the server stamps.
+ *  The debounced save (600ms) re-stamps the doc with fresh timestamps; keying the
+ *  re-arm on the full doc would treat that spurious re-stamp as an edit and yank an
+ *  open confirm dialog to idle mid-flow. Content-only means only a real edit re-arms. */
+export function contentSignature(doc: AnnotationDoc): string {
+  return JSON.stringify({
+    s: doc.stepLabels.map((l) => [l.anchor.trajId, l.anchor.stepId, l.decision, l.note ?? '']),
+    r: doc.runLabels.map((l) => [l.decision, l.note ?? '']),
+    t: doc.tags,
+  })
+}
+
+/** Next sync phase when the annotation content changes (a real edit, since
+ *  `contentSignature` already ignores the debounced save's timestamp re-stamp).
+ *
+ *  A content edit invalidates any scan the user is looking at or has completed:
+ *  drop a shown `confirming` panel AND a `done` result back to `idle`, so the next
+ *  sync re-scans the edited content before egress (DEC-031) rather than confirming
+ *  against stale counts. The one phase we must NOT interrupt is `syncing` — the
+ *  egress POST is already in flight and committed; let it resolve. */
+export function rearmSyncPhase(prev: SyncPhase): SyncPhase {
+  return prev === 'syncing' ? prev : 'idle'
+}
