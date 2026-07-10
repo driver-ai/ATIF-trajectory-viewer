@@ -10,8 +10,10 @@ import EnvironmentStage from '../components/EnvironmentStage'
 import SpanTree from '../components/SpanTree'
 import Inspector from '../components/Inspector'
 import AgentGraphPanel from '../components/AgentGraphPanel'
+import { TraceStatStrip } from '../components/TraceStatStrip'
 import { sessionRuns } from '../lib/sessions'
 import { stepTitle } from '../lib/spantree'
+import { traceStats } from '../lib/traceStats'
 import CodeBlock from '../components/CodeBlock'
 import { Field, SmartContent, prettyJson } from '../components/stepRender'
 import AftPanel from '../components/AftPanel'
@@ -332,6 +334,9 @@ export default function TrajectoryViewer() {
   }
 
   const step = erun.steps[Math.min(activeStep, erun.steps.length - 1)]
+  // Trace-level stat strip (plan 05) — steps/turns/duration/tokens/cost/model/
+  // errors/reward, all derived once here from the already-loaded run + steps.
+  const stats = traceStats(erun, erun.steps)
 
   // Right-rail matrix by run type: session runs get the Opik Inspector alone —
   // the persisted Feedback tab lives INSIDE it (plan 05), replacing plan 04's
@@ -406,7 +411,7 @@ export default function TrajectoryViewer() {
     <>
       <PageHeader
         title={`${agent ? prettyModel(agent.model) : run.agentId}`}
-        subtitle={`${task.title} · ${erun.steps.length} steps · ${run.turns} turns · ${fmtDuration(run.durationSec)}${run.tokens?.prompt ? ` · ${fmtTokens(run.tokens.prompt)} prompt tok` : ''}`}
+        subtitle={task.title}
         actions={
           <>
             {isSession && (
@@ -443,12 +448,12 @@ export default function TrajectoryViewer() {
               </>
             )}
             <Pill>{FORMAT_LABELS[run.format]}</Pill>
-            <span className="text-sm tabular-nums text-zinc-400">reward {fmtReward(run.reward)}</span>
             <StatusBadge status={run.status} />
             <Link to={`/tasks/${task.id}`} className="btn-ghost">← Task</Link>
           </>
         }
       />
+      <TraceStatStrip stats={stats} />
 
       {/* Film transport — now a toggle-able mode (default off, tree-primary). */}
       {transportMode && (
