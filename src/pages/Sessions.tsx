@@ -1,19 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import clsx from 'clsx'
 import GateModal from '../components/GateModal'
 import { PageHeader } from '../components/Layout'
 import { Loading } from '../components/ui'
+import { fmtCost, fmtDuration } from '../lib/format'
 import { useDatasetStore } from '../lib/dataset'
 import {
-  SYNC_STYLES, pruneSelection, relAge, sessionRuns, toggleAll, toggleId, uploadBlockReason,
-  type SyncStatus,
+  SYNC_STYLES, groupByThread, pruneSelection, relAge, sessionRuns, toggleAll, toggleId,
+  uploadBlockReason, type SyncStatus,
 } from '../lib/sessions'
 import type { Run } from '../lib/types'
-
-function fmtCost(usd: number | null | undefined): string {
-  return usd == null ? '—' : `$${usd.toFixed(2)}`
-}
 
 type TriState = 'all' | 'some' | 'none'
 function Tri({ state, onChange, disabled, title }: {
@@ -49,6 +46,14 @@ export default function Sessions() {
     () => runs.filter((r) => r.uploadable).map((r) => r.id),
     [runs],
   )
+  // Thread grouping is display-only — selection/gate stay over the flat `runs`.
+  const groups = useMemo(() => groupByThread(runs), [runs])
+
+  // Thread ↗ deep-links here as /sessions?group=<groupKey>; scroll that thread's
+  // header into view (the flat set is untouched — this is navigation, not a filter).
+  const [params] = useSearchParams()
+  const focusGroup = params.get('group')
+  const focusRef = useRef<HTMLDivElement>(null)
 
   // After every dataset (re)load, prune the selection to the fresh uploadable
   // set so stale ids can never reach the gate.
@@ -58,6 +63,10 @@ export default function Sessions() {
       return next.size === prev.size ? prev : next
     })
   }, [uploadableIds])
+
+  useEffect(() => {
+    if (focusGroup) focusRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+  }, [focusGroup, groups])
 
   if (error) return <div className="p-8 text-rose-400">Failed to load dataset: {error}</div>
   if (!data) return <Loading />
@@ -92,50 +101,78 @@ export default function Sessions() {
               </span>
               <span className="ml-auto text-xs text-zinc-600">newest first</span>
             </div>
-            <div className="divide-y divide-ink-800">
-              {runs.map((r) => {
-                const reason = uploadBlockReason(r)
-                const status: SyncStatus = r.syncStatus ?? 'missing'
-                return (
-                  <div key={r.id} className="flex items-center gap-3 px-4 py-2.5 hover:bg-ink-800/40">
-                    <Tri
-                      state={sel.has(r.id) ? 'all' : 'none'}
-                      onChange={() => setSel((prev) => toggleId(prev, r.id))}
-                      disabled={reason != null}
-                      title={reason ?? 'Select for upload'}
-                    />
-                    <span className={clsx('chip w-[4.5rem] shrink-0 justify-center capitalize', SYNC_STYLES[status])}>
-                      {status}
+            {/* Thread group headers over the flat run set. Grouping is display-
+                only — selection, tri-state, prune, and the gate all still key on
+                the flat `runs`/`uploadableIds`. */}
+            {groups.map((g) => {
+              const isFocus = g.groupKey === focusGroup
+              return (
+                <div key={g.groupKey ?? '__ungrouped'}>
+                  <div
+                    ref={isFocus ? focusRef : undefined}
+                    className={clsx(
+                      'flex items-center gap-2 border-b border-line px-4 py-1.5',
+                      isFocus ? 'bg-accent/10' : 'bg-ink-900/40',
+                    )}
+                  >
+                    <span className="truncate font-mono text-[11px] font-medium text-zinc-300">{g.label}</span>
+                    <span className="text-[11px] text-zinc-600">
+                      {g.runs.length} {g.runs.length === 1 ? 'session' : 'sessions'}
                     </span>
-                    <Link to={`/sessions/${r.id}`} className="flex min-w-0 flex-1 items-center gap-3">
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm font-medium text-zinc-200">
-                          {r.codebase ?? '—'}
-                        </span>
-                        <span className="block truncate font-mono text-[11px] text-zinc-500">
-                          {r.branch ?? '—'}
-                        </span>
-                      </span>
-                      {reason && (
-                        <span className="shrink-0 text-[11px] text-zinc-600" title={reason}>{reason}</span>
-                      )}
-                      <span
-                        className="w-12 shrink-0 text-right text-xs tabular-nums text-zinc-400"
-                        title={r.lastSeen ?? undefined}
-                      >
-                        {relAge(r.lastSeen ?? null)}
-                      </span>
-                      <span className="w-16 shrink-0 text-right text-xs tabular-nums text-zinc-400">
-                        {fmtCost(r.costUsd)}
-                      </span>
-                      <span className="w-20 shrink-0 text-right text-xs tabular-nums text-zinc-500">
-                        {r.stepCount} steps
-                      </span>
-                    </Link>
                   </div>
-                )
-              })}
-            </div>
+                  <div className="divide-y divide-ink-800">
+                    {g.runs.map((r) => {
+                      const reason = uploadBlockReason(r)
+                      const status: SyncStatus = r.syncStatus ?? 'missing'
+                      return (
+                        <div key={r.id} className="flex items-center gap-3 px-4 py-2.5 hover:bg-ink-800/40">
+                          <Tri
+                            state={sel.has(r.id) ? 'all' : 'none'}
+                            onChange={() => setSel((prev) => toggleId(prev, r.id))}
+                            disabled={reason != null}
+                            title={reason ?? 'Select for upload'}
+                          />
+                          <span className={clsx('chip w-[4.5rem] shrink-0 justify-center capitalize', SYNC_STYLES[status])}>
+                            {status}
+                          </span>
+                          <Link to={`/sessions/${r.id}`} className="flex min-w-0 flex-1 items-center gap-3">
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate text-sm font-medium text-zinc-200">
+                                {r.codebase ?? '—'}
+                              </span>
+                              <span className="block truncate font-mono text-[11px] text-zinc-500">
+                                {r.branch ?? '—'}
+                              </span>
+                            </span>
+                            {reason && (
+                              <span className="shrink-0 text-[11px] text-zinc-600" title={reason}>{reason}</span>
+                            )}
+                            <span
+                              className="w-12 shrink-0 text-right text-xs tabular-nums text-zinc-400"
+                              title={r.lastSeen ?? undefined}
+                            >
+                              {relAge(r.lastSeen ?? null)}
+                            </span>
+                            <span
+                              className="w-16 shrink-0 text-right text-xs tabular-nums text-zinc-400"
+                              title="duration"
+                            >
+                              {fmtDuration(r.durationSec)}
+                            </span>
+                            <span className="w-16 shrink-0 text-right text-xs tabular-nums text-zinc-400">
+                              {fmtCost(r.costUsd)}
+                            </span>
+                            <span className="w-20 shrink-0 text-right text-xs tabular-nums text-zinc-500">
+                              {r.stepCount} steps
+                            </span>
+                          </Link>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+              )
+            })}
           </div>
         )}
       </div>

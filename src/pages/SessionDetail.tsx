@@ -4,12 +4,9 @@ import { PageHeader } from '../components/Layout'
 import { Loading, Pill } from '../components/ui'
 import ScanPanel from '../components/ScanPanel'
 import SessionTranscript from '../components/SessionTranscript'
+import { fmtCost } from '../lib/format'
 import { useDatasetStore, useRunSteps } from '../lib/dataset'
 import { SYNC_STYLES, type SyncStatus } from '../lib/sessions'
-
-function fmtCost(usd: number | null | undefined): string {
-  return usd == null ? '—' : `$${usd.toFixed(2)}`
-}
 
 export default function SessionDetail() {
   const { id } = useParams()

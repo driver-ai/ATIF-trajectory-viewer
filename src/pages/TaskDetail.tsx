@@ -6,7 +6,7 @@ import { PageHeader } from '../components/Layout'
 import { Loading, Pill, RangeStat, StatusBadge } from '../components/ui'
 import EnvironmentPanel from '../components/EnvironmentPanel'
 import EnvFileBrowser from '../components/EnvFileBrowser'
-import { FORMAT_LABELS, fmtDuration, fmtPct, fmtReward, prettyModel } from '../lib/format'
+import { FORMAT_LABELS, fmtCost, fmtDuration, fmtPct, fmtReward, fmtTokens, prettyModel } from '../lib/format'
 import { aggregate, useDatasetStore, useLookups } from '../lib/dataset'
 import type { Stat } from '../lib/types'
 
@@ -201,6 +201,8 @@ export default function TaskDetail() {
                     <th className="px-4 py-3 font-medium">Steps</th>
                     <th className="px-4 py-3 font-medium">Turns</th>
                     <th className="px-4 py-3 font-medium">Duration</th>
+                    <th className="px-4 py-3 font-medium">Tokens</th>
+                    <th className="px-4 py-3 font-medium">Cost</th>
                     <th className="px-4 py-3 font-medium">Error</th>
                     <th className="px-4 py-3" />
                   </tr>
@@ -208,13 +210,15 @@ export default function TaskDetail() {
                 <tbody>
                   {visibleRuns.length === 0 && (
                     <tr>
-                      <td colSpan={9} className="px-4 py-6 text-center text-sm text-zinc-600">
+                      <td colSpan={11} className="px-4 py-6 text-center text-sm text-zinc-600">
                         No runs match the selected harness / model filters.
                       </td>
                     </tr>
                   )}
                   {visibleRuns.map((run) => {
                     const agent = lk.agent(run.agentId)
+                    // Tokens: prompt+completion when present, else "—" (guarded).
+                    const tok = run.tokens ? (run.tokens.prompt ?? 0) + (run.tokens.completion ?? 0) : null
                     return (
                       <tr key={run.id} className="border-b border-ink-800 last:border-0 hover:bg-ink-800/40">
                         <td className={`px-4 py-3 font-mono ${agent?.model ? 'text-zinc-200' : 'italic text-zinc-500'}`}>
@@ -226,6 +230,8 @@ export default function TaskDetail() {
                         <td className="px-4 py-3 tabular-nums text-zinc-300">{run.stepCount}</td>
                         <td className="px-4 py-3 tabular-nums text-zinc-300">{run.turns}</td>
                         <td className="px-4 py-3 tabular-nums text-zinc-300">{fmtDuration(run.durationSec)}</td>
+                        <td className="px-4 py-3 tabular-nums text-zinc-300">{fmtTokens(tok)}</td>
+                        <td className="px-4 py-3 tabular-nums text-zinc-300">{fmtCost(run.tokens?.costUsd ?? run.costUsd)}</td>
                         <td className="px-4 py-3">
                           {run.failureReason ? (
                             <span className="chip bg-rose-500/15 text-rose-300" title={run.failureReason}>
