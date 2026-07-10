@@ -85,3 +85,14 @@ export const DECISION_STYLES: Record<LabelDecision, string> = {
   incorrect: 'bg-rose-500/15 text-rose-300 ring-1 ring-rose-500/30',
   unsure: 'bg-amber-500/15 text-amber-300 ring-1 ring-amber-500/30',
 }
+
+/** Span-row mark styles (plan 05, Task 8 — `spanRowMarks`/`isTurnBoundary` in
+ *  `spantree.ts`). `labeled` deliberately has no entry here: it reuses
+ *  `SpanTree.tsx`'s existing per-decision `LABEL_DOT` dot colors (extending
+ *  that dot, not adding a second one) rather than a new color of its own. */
+export const SPAN_MARK_STYLES = {
+  unlinked: { label: 'unlinked', cls: 'bg-amber-500/15 text-amber-300' },
+  error: { glyph: '▲', cls: 'text-rose-400' },
+  ok: { glyph: '✓', cls: 'text-emerald-400' },
+  boundary: { cls: 'bg-ink-700' },
+} as const

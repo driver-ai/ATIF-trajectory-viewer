@@ -4,13 +4,16 @@ import { ChevronDown, ChevronRight } from 'lucide-react'
 import {
   buildSpanTree,
   filterSpanTree,
+  isTurnBoundary,
   spanKindClass,
   spanKindGlyph,
+  spanRowMarks,
   stepTitle,
   type SpanNode,
 } from '../lib/spantree'
 import { fmtSpanDuration, fmtTokens, prettyModel } from '../lib/format'
 import { SUBAGENT_PREFIX } from './SessionTranscript'
+import { SPAN_MARK_STYLES } from '../lib/theme'
 import type { LabelDecision, Step } from '../lib/types'
 
 // ---------------------------------------------------------------------------
@@ -108,8 +111,15 @@ export default function SpanTree({
     const dec = labelDot?.(step)
     const tok = (step.tokens?.prompt ?? 0) + (step.tokens?.completion ?? 0)
     const cached = step.tokens?.cached
+    // Row-level marks (plan 05, Task 8) — unlinked/labeled/error, plus the
+    // turn-separator boundary rule. Position-based (flat `steps` order), not
+    // tree-sibling order — a turn boundary follows conversational flow, not
+    // nesting depth.
+    const marks = spanRowMarks(node, labelDot ?? (() => undefined))
+    const prevStep = pos > 0 ? steps[pos - 1] : undefined
+    const turnBoundary = isTurnBoundary(step, prevStep)
 
-    return (
+    const row = (
       <li key={pos}>
         <div
           ref={pos === activeStep ? activeRowRef : undefined}
@@ -155,6 +165,14 @@ export default function SpanTree({
                 {step.mutations?.length ? (
                   <span className="chip bg-accent/15 text-accent" title="artifact change">±{step.mutations.length}</span>
                 ) : null}
+                {marks.unlinked ? (
+                  <span
+                    className={clsx('chip', SPAN_MARK_STYLES.unlinked.cls)}
+                    title="no parent tool-call link — surfaced at root"
+                  >
+                    {SPAN_MARK_STYLES.unlinked.label}
+                  </span>
+                ) : null}
                 {aftSteps?.has(step.index) ? (
                   <span className="chip bg-rose-500/20 text-rose-300" title="AFT-flagged failure step">AFT</span>
                 ) : null}
@@ -177,7 +195,15 @@ export default function SpanTree({
                 >
                   {fmtSpanDuration(node.durationSec)}
                 </span>
-                {dec ? <span className={clsx('h-2 w-2 rounded-full', LABEL_DOT[dec])} /> : null}
+                {/* Extends the existing decision-colored dot — gated on
+                    `marks.labeled` (the injected label lookup), not a second dot. */}
+                {marks.labeled && dec ? <span className={clsx('h-2 w-2 rounded-full', LABEL_DOT[dec])} /> : null}
+                <span
+                  className={clsx('shrink-0 text-[11px]', marks.error ? SPAN_MARK_STYLES.error.cls : SPAN_MARK_STYLES.ok.cls)}
+                  title={marks.error ? 'error step' : 'ok'}
+                >
+                  {marks.error ? SPAN_MARK_STYLES.error.glyph : SPAN_MARK_STYLES.ok.glyph}
+                </span>
               </span>
               <span className="block truncate text-zinc-200">{stepTitle(step)}</span>
             </span>
@@ -186,6 +212,26 @@ export default function SpanTree({
         {hasChildren && !isCollapsed && <ul>{node.children.map((c) => renderNode(c, depth + 1))}</ul>}
       </li>
     )
+
+    // Turn-separator boundary (plan 05, Task 8) — a new turn opens on the
+    // first `user` step after a non-user predecessor. Rendered as a sibling
+    // divider `<li>` immediately before the row, same visual idiom as the
+    // existing subagent-boundary divider above.
+    if (turnBoundary) {
+      return (
+        <>
+          <li key={`${pos}-turn`} className="py-1" style={{ paddingLeft: depth * 14 + 8 }}>
+            <div className="flex items-center gap-2">
+              <span className={clsx('h-px flex-1', SPAN_MARK_STYLES.boundary.cls)} />
+              <span className="shrink-0 font-mono text-[10px] text-zinc-600">turn</span>
+              <span className={clsx('h-px flex-1', SPAN_MARK_STYLES.boundary.cls)} />
+            </div>
+          </li>
+          {row}
+        </>
+      )
+    }
+    return row
   }
 
   return (

@@ -6,8 +6,9 @@
 // requirement.
 // ---------------------------------------------------------------------------
 
-import type { SpanKind, Step } from './types'
+import type { LabelDecision, SpanKind, Step } from './types'
 import { ROLE_STYLES } from './format'
+import { isErrorStep } from './traceStats'
 
 export interface SpanNode {
   step: Step
@@ -152,4 +153,54 @@ export function spanKindGlyph(k: SpanKind | undefined | null, role?: string): st
 /** Chip color class for a span. Absent `spanKind` → role fallback → neutral. */
 export function spanKindClass(k: SpanKind | undefined | null, role?: string): string {
   return k ? KIND_CLASS[k] : roleClassFallback(role)
+}
+
+// ---------------------------------------------------------------------------
+// Span-row marks (plan 05, Task 8) — additive polish over the existing tree
+// rows: unlinked / labeled / error, plus the turn-separator boundary rule.
+// Pure — no React/JSX/DOM; `SpanTree.tsx` renders these, it doesn't derive them.
+// ---------------------------------------------------------------------------
+
+export interface SpanRowMarks {
+  /** No stable step-id link (DEC-028) — "no parent tool-call link, surfaced
+   *  at root". A fact about the STEP itself; NOT the same concept as a
+   *  subagent-boundary marker (`isSubagentBoundary`/`SUBAGENT_PREFIX` text,
+   *  a separate, pre-existing degradation cue handled in `SpanTree.tsx`). */
+  unlinked: boolean
+  /** Whether `labelFor` resolves a decision for this step. Not derivable from
+   *  `SpanNode`/`Step` alone — the label lives in the caller's annotation
+   *  doc, keyed by an anchor `SpanNode` doesn't carry. */
+  labeled: boolean
+  /** Delegates to `isErrorStep` (Task 2) — not reimplemented here. */
+  error: boolean
+}
+
+/**
+ * Row-level marks for a span (plan 05, Task 8). `labelFor` is the same label
+ * lookup already passed into `SpanTree` (the `labelDot` prop / keyed off
+ * `AnnotationDoc.stepLabels`) — this function takes it as a second argument
+ * rather than reading it off `node` because the labeled fact isn't part of
+ * the `SpanNode` shape.
+ */
+export function spanRowMarks(
+  node: SpanNode,
+  labelFor: (step: Step) => LabelDecision | undefined,
+): SpanRowMarks {
+  return {
+    unlinked: node.step.stepId == null,
+    labeled: labelFor(node.step) !== undefined,
+    error: isErrorStep(node.step),
+  }
+}
+
+/**
+ * Turn-separator boundary rule: the first `user` step after a non-user
+ * (`agent`/`tool`/`system`) predecessor opens a new turn. There is no
+ * `turn`/`section` field on `Step` (`run.turns` is only a count) — this is a
+ * role-transition heuristic over flat step order, not a field lookup. The
+ * trace's own first step (no predecessor) is never a boundary, and
+ * consecutive `user` steps (multi-user conversations) never re-trigger it.
+ */
+export function isTurnBoundary(step: Step, prevStep: Step | undefined): boolean {
+  return step.role === 'user' && prevStep != null && prevStep.role !== 'user'
 }
