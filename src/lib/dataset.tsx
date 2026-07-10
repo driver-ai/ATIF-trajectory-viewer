@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
 import type { AgentGraph, AgentMetrics, Dataset, Run, Stat, Step } from './types'
+import { safeAgentGraph } from './graph'
 import { TOUR_BUNDLE, TOUR_VENDOR_ID } from './tourTask'
 
 export interface UploadBundle {
@@ -108,7 +109,11 @@ export function loadRunPayload(run: Run): Promise<RunPayload> {
     .then((j: { steps?: Step[]; verifierLog?: string | null; truncated?: boolean; agentGraph?: AgentGraph }) => {
       // agentGraph rides in the /runs/<id>.json detail (DEC-023); parse it here so
       // TrajectoryViewer can merge it onto `erun` for plan 05's graph panel (G1).
-      const payload: RunPayload = { steps: j.steps ?? [], verifierLog: j.verifierLog ?? null, truncated: j.truncated ?? false, agentGraph: j.agentGraph ?? undefined }
+      // safeAgentGraph is a SHAPE guard (GRAPH-001) — a malformed payload field is
+      // neutralized to null → undefined so layoutGraph never receives a graph whose
+      // `nodes.length` read would throw. `?? undefined` keeps the field type
+      // `AgentGraph | undefined` (null → undefined).
+      const payload: RunPayload = { steps: j.steps ?? [], verifierLog: j.verifierLog ?? null, truncated: j.truncated ?? false, agentGraph: safeAgentGraph(j.agentGraph) ?? undefined }
       // Cache/cleanup only while this fetch is still the current one — a
       // reload() clears the inflight map, and a superseded response must not
       // repopulate the caches with stale steps.

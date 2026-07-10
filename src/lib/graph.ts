@@ -70,3 +70,16 @@ export function layoutGraph(graph: AgentGraph | null | undefined): GraphLayout {
   const gl = g.graph()
   return { nodes, edges: positionedEdges, width: gl?.width ?? 0, height: gl?.height ?? 0 }
 }
+
+/** SHAPE guard for an untrusted `agentGraph` payload field (GRAPH-001). Returns
+ *  the graph only when it has array `nodes`/`edges`; otherwise `null`. This is
+ *  NOT a cycle check — dagre lays out cycles/self-loops/dup-ids fine (layoutGraph
+ *  handles those). Its sole job is to keep a malformed payload (`{}`,
+ *  `{nodes:null}`, a string, …) from reaching `layoutGraph`, whose `nodes.length`
+ *  read would throw. Wire it at the parse seam in `dataset.tsx`. */
+export function safeAgentGraph(raw: unknown): AgentGraph | null {
+  if (!raw || typeof raw !== 'object') return null
+  const g = raw as { nodes?: unknown; edges?: unknown }
+  if (!Array.isArray(g.nodes) || !Array.isArray(g.edges)) return null
+  return { nodes: g.nodes as GraphNode[], edges: g.edges as GraphEdge[] }
+}

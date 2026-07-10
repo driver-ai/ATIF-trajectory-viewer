@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { RoutedErrorBoundary } from './components/AppErrorBoundary'
 import Layout from './components/Layout'
 import Overview from './pages/Overview'
 import QuickStart from './pages/QuickStart'
@@ -27,25 +28,30 @@ export default function App() {
   return (
     <>
       <RouteTracker />
-      <Routes>
-        <Route element={<Layout />}>
-          {/* DEC-007 — landing repointed to /capture; /sessions kept as a
-              redirect so old links/bookmarks keep working (DEC-003). */}
-          <Route index element={<Navigate to="/capture" replace />} />
-          <Route path="capture" element={<Sessions />} /> {/* plan 06 swaps in TraceExplorer */}
-          <Route path="sessions" element={<Navigate to="/capture" replace />} />
-          <Route path="sessions/:id" element={<SessionDetail />} /> {/* RETAINED — plans 05/06 depend on it; ?group= thread link preserved */}
-          <Route path="quickstart" element={<QuickStart />} />
-          <Route path="overview" element={<Overview />} /> {/* RETAINED (URL-only) */}
-          <Route path="insights" element={<AftInsights />} />
-          <Route path="showcase" element={<Showcase />} /> {/* RETAINED, de-navved */}
-          <Route path="tasks" element={<Tasks />} /> {/* RETAINED, de-navved */}
-          <Route path="upload" element={<Upload />} />
-          <Route path="tasks/:taskId" element={<TaskDetail />} />
-          <Route path="tasks/:taskId/runs/:runId" element={<TrajectoryViewer />} />
-          <Route path="*" element={<div className="p-8 text-zinc-400">Not found.</div>} />
-        </Route>
-      </Routes>
+      {/* GRAPH-001 — boundary mounted INSIDE the router, keyed by
+          location.pathname (RoutedErrorBoundary) so a caught render error resets
+          on navigation. It catches render throws only. */}
+      <RoutedErrorBoundary>
+        <Routes>
+          <Route element={<Layout />}>
+            {/* DEC-007 — landing repointed to /capture; /sessions kept as a
+                redirect so old links/bookmarks keep working (DEC-003). */}
+            <Route index element={<Navigate to="/capture" replace />} />
+            <Route path="capture" element={<Sessions />} /> {/* plan 06 swaps in TraceExplorer */}
+            <Route path="sessions" element={<Navigate to="/capture" replace />} />
+            <Route path="sessions/:id" element={<SessionDetail />} /> {/* RETAINED — plans 05/06 depend on it; ?group= thread link preserved */}
+            <Route path="quickstart" element={<QuickStart />} />
+            <Route path="overview" element={<Overview />} /> {/* RETAINED (URL-only) */}
+            <Route path="insights" element={<AftInsights />} />
+            <Route path="showcase" element={<Showcase />} /> {/* RETAINED, de-navved */}
+            <Route path="tasks" element={<Tasks />} /> {/* RETAINED, de-navved */}
+            <Route path="upload" element={<Upload />} />
+            <Route path="tasks/:taskId" element={<TaskDetail />} />
+            <Route path="tasks/:taskId/runs/:runId" element={<TrajectoryViewer />} />
+            <Route path="*" element={<div className="p-8 text-zinc-400">Not found.</div>} />
+          </Route>
+        </Routes>
+      </RoutedErrorBoundary>
     </>
   )
 }
