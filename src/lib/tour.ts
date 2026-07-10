@@ -68,8 +68,8 @@ export function buildTourSteps(): TStep[] {
     // ---------------- Trajectory mechanics ----------------
     {
       path: runAt(TOUR_STEPS.spreadsheet), sel: '[data-tour="transport"]', side: 'bottom',
-      title: 'Play it like a film',
-      body: '<b>▶ Play</b> replays the run step by step. Scrub the bar to any step, jump prev/next, change speed (0.5–4×), and watch the <b>elapsed / total</b> wall-clock time.',
+      title: 'Play it like a film', action: () => clickSel('[data-tour="transport-toggle"]'),
+      body: '<b>▶ Play</b> replays the run step by step. The film Transport is a mode — toggle it from the tree pane header (we just switched it on). Scrub the bar to any step, jump prev/next, change speed (0.5–4×), and watch the <b>elapsed / total</b> wall-clock time.',
     },
     {
       path: runAt(TOUR_STEPS.spreadsheet), sel: '[data-tour="timeline"]', side: 'right',

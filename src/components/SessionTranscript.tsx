@@ -15,8 +15,9 @@ import type { Step } from '../lib/types'
 // ---------------------------------------------------------------------------
 
 /** Prefix of a subagent-boundary system step. Full format:
- *  "↳ subagent <type> (depth N[, unlinked])" — detect by prefix only. */
-const SUBAGENT_PREFIX = '↳ subagent'
+ *  "↳ subagent <type> (depth N[, unlinked])" — detect by prefix only. Exported
+ *  so SpanTree's pre-v2 fallback path renders the same markers as dividers. */
+export const SUBAGENT_PREFIX = '↳ subagent'
 
 /** Chat-bubble styling per role, following InteractionFlow's ROLE_AVATAR
  *  (EnvironmentStage). Transcript roles are user | agent | tool | system;

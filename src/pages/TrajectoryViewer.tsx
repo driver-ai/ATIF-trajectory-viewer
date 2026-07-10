@@ -7,6 +7,9 @@ import { Loading, Pill, StatCell, StatusBadge } from '../components/ui'
 import GradePanel from '../components/GradePanel'
 import Markdown from '../components/Markdown'
 import EnvironmentStage from '../components/EnvironmentStage'
+import SpanTree from '../components/SpanTree'
+import Inspector from '../components/Inspector'
+import { stepTitle } from '../lib/spantree'
 import CodeBlock from '../components/CodeBlock'
 import { ArcGridView, tryParseArcGrids } from '../components/ArcGrid'
 import AftPanel from '../components/AftPanel'
@@ -135,14 +138,6 @@ const DECISION_STYLES: Record<LabelDecision, string> = {
   unsure: 'bg-amber-500/15 text-amber-300 ring-1 ring-amber-500/30',
 }
 
-function stepTitle(s: Step): string {
-  if (s.toolCalls?.length) return s.toolCalls.map((t) => t.name).join(', ')
-  if (s.role === 'tool') return `${s.toolName ?? 'tool'} result`
-  if (s.text) return s.text.replace(/\s+/g, ' ').slice(0, 60)
-  if (s.observation) return 'observation'
-  return s.role
-}
-
 export default function TrajectoryViewer() {
   const { taskId, runId } = useParams()
   const { data, error } = useDatasetStore()
@@ -151,7 +146,7 @@ export default function TrajectoryViewer() {
   // Trajectories are externalized to public/runs/<id>.json and lazy-loaded the
   // first time a run opens (inline for uploaded & tour runs).
   const runForSteps = data?.runs.find((x) => x.id === runId)
-  const { steps: loadedSteps, verifierLog, error: stepsError } = useRunSteps(runForSteps)
+  const { steps: loadedSteps, verifierLog, agentGraph, error: stepsError } = useRunSteps(runForSteps)
 
   // Deep-link a step via ?step=N (used by the guided tour and shareable links).
   const [searchParams] = useSearchParams()
@@ -165,12 +160,15 @@ export default function TrajectoryViewer() {
     const n = Number(stepParam)
     if (Number.isFinite(n) && n >= 0) setActiveStep(Math.floor(n))
   }, [stepParam])
-  const [panel, setPanel] = useState<'step' | 'artifacts' | 'analysis' | 'aft' | 'labels'>('step')
+  const [panel, setPanel] = useState<'step' | 'artifacts' | 'analysis' | 'aft' | 'labels' | 'inspector'>('step')
   const [aftSteps, setAftSteps] = useState<Set<number>>(new Set())
   const [labels, setLabels] = useState<HumanLabel[]>([])
   const [noteDraft, setNoteDraft] = useState('')
   const [playing, setPlaying] = useState(false)
   const [speed, setSpeed] = useState(1) // steps per second
+  // The film Transport is now a mode (default off → tree-primary). When on, the
+  // playback bar renders above the panes; the span tree stays the navigator.
+  const [transportMode, setTransportMode] = useState(false)
   const timelineRef = useRef<ImperativePanelHandle>(null)
   const [timelineCollapsed, setTimelineCollapsed] = useState(false)
   const toggleTimeline = () => {
@@ -222,7 +220,10 @@ export default function TrajectoryViewer() {
     return <Loading />
   }
   // The run object the viewer renders, with its (lazy-loaded) steps populated.
-  const erun: Run = { ...run, steps: loadedSteps }
+  // agentGraph is merged on EXPLICITLY (G1) — it arrives in the /runs detail
+  // (DEC-023), not on the dataset.json run; plan 05's graph panel reads
+  // `erun.agentGraph`, so it must ride the run, not stay a useRunSteps sibling.
+  const erun: Run = { ...run, steps: loadedSteps, agentGraph }
 
   // Metric-only runs ship aggregate numbers but no trajectory.
   if (erun.steps.length === 0) {
@@ -259,6 +260,24 @@ export default function TrajectoryViewer() {
 
   const step = erun.steps[Math.min(activeStep, erun.steps.length - 1)]
 
+  // Right-rail matrix by run type: session runs get the Opik Inspector
+  // (Messages/Details) + the preserved Label/Note tab; benchmark/non-session
+  // runs keep the legacy Step/Reward/Changes/AFT rail. DEC-009 (AFT hidden for
+  // sessions) is preserved by omitting AFT from the session tab set.
+  const isSession = run.sessionId != null
+  const railTabs: [typeof panel, string][] = isSession
+    ? [['inspector', 'Inspector'], ['labels', 'Label/Note']]
+    : [
+        ['step', 'Step'],
+        ['analysis', 'Reward & Verifier log'],
+        ['artifacts', `Changes${run.artifacts?.length ? ` (${run.artifacts.length})` : ''}`],
+        ['aft', 'AFT'],
+        ['labels', 'Label/Note'],
+      ]
+  // `panel` persists across runs; fall back to the first valid tab when the
+  // sticky selection isn't offered for this run type (e.g. 'aft' → session run).
+  const activePanel = railTabs.some(([p]) => p === panel) ? panel : railTabs[0][0]
+
   function upsertLabel(patch: Partial<HumanLabel>) {
     setLabels((prev) => {
       const existing = prev.find((l) => l.stepIndex === activeStep)
@@ -292,29 +311,35 @@ export default function TrajectoryViewer() {
         }
       />
 
-      {/* Film transport */}
-      <Transport
-        active={activeStep}
-        count={erun.steps.length}
-        playing={playing}
-        speed={speed}
-        title={stepTitle(step)}
-        role={step.role}
-        elapsedSec={step.tSec ?? null}
-        totalSec={run.durationSec}
-        onPlay={() => {
-          if (activeStep >= erun.steps.length - 1) setActiveStep(0)
-          setPlaying((p) => !p)
-        }}
-        onPrev={() => { setPlaying(false); setActiveStep((s) => Math.max(0, s - 1)) }}
-        onNext={() => { setPlaying(false); setActiveStep((s) => Math.min(erun.steps.length - 1, s + 1)) }}
-        onSeek={(i) => { setPlaying(false); setActiveStep(i) }}
-        onSpeed={setSpeed}
-        stepsCollapsed={timelineCollapsed}
-        onToggleSteps={toggleTimeline}
-      />
+      {/* Film transport — now a toggle-able mode (default off, tree-primary). */}
+      {transportMode && (
+        <Transport
+          active={activeStep}
+          count={erun.steps.length}
+          playing={playing}
+          speed={speed}
+          title={stepTitle(step)}
+          role={step.role}
+          elapsedSec={step.tSec ?? null}
+          totalSec={run.durationSec}
+          onPlay={() => {
+            if (activeStep >= erun.steps.length - 1) setActiveStep(0)
+            setPlaying((p) => !p)
+          }}
+          onPrev={() => { setPlaying(false); setActiveStep((s) => Math.max(0, s - 1)) }}
+          onNext={() => { setPlaying(false); setActiveStep((s) => Math.min(erun.steps.length - 1, s + 1)) }}
+          onSeek={(i) => { setPlaying(false); setActiveStep(i) }}
+          onSpeed={setSpeed}
+          stepsCollapsed={timelineCollapsed}
+          onToggleSteps={toggleTimeline}
+        />
+      )}
 
-      <PanelGroup direction="horizontal" className="h-[calc(100%-89px-57px)]" autoSaveId="traj-cols">
+      <PanelGroup
+        direction="horizontal"
+        className={transportMode ? 'h-[calc(100%-89px-57px)]' : 'h-[calc(100%-89px)]'}
+        autoSaveId="traj-cols"
+      >
         <Panel
           ref={timelineRef}
           collapsible
@@ -324,55 +349,35 @@ export default function TrajectoryViewer() {
           onCollapse={() => setTimelineCollapsed(true)}
           onExpand={() => setTimelineCollapsed(false)}
         >
-        {/* Step timeline */}
-        <div data-tour="timeline" className="h-full overflow-y-auto p-3">
-          <div className="mb-2 px-1 text-xs uppercase tracking-wide text-zinc-500">
-            {erun.steps.length} steps
+        {/* Span tree — the primary step navigator (replaces the flat timeline).
+            Tree-row selection and Transport playback share `activeStep` (an ARRAY
+            POSITION, per the payload-v2 invariant): SpanTree.onSelect gives a
+            position, wired straight to setActiveStep; playback advancing it both
+            highlights and scrolls the active row (scroll lives in SpanTree). */}
+        <div data-tour="timeline" className="flex h-full flex-col">
+          <div className="flex shrink-0 items-center gap-2 border-b border-ink-700 px-2 py-1.5">
+            <span className="text-xs uppercase tracking-wide text-zinc-500">{erun.steps.length} steps</span>
+            <button
+              data-tour="transport-toggle"
+              onClick={() => setTransportMode((m) => !m)}
+              title={transportMode ? 'Hide film transport' : 'Show film transport — play the run like a film'}
+              className={clsx(
+                'ml-auto flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium transition-colors',
+                transportMode ? 'bg-accent text-white' : 'text-zinc-400 hover:text-zinc-200',
+              )}
+            >
+              ▶ <span>Transport</span>
+            </button>
           </div>
-          <ol className="space-y-1">
-            {erun.steps.map((s) => {
-              const lbl = labels.find((l) => l.stepIndex === s.index)
-              return (
-                <li key={s.index}>
-                  <button
-                    onClick={() => { setPlaying(false); setActiveStep(s.index) }}
-                    className={clsx(
-                      'flex w-full items-start gap-2 rounded-lg px-2 py-2 text-left text-sm transition-colors',
-                      s.index === activeStep ? 'bg-ink-800 ring-1 ring-accent/40' : 'hover:bg-ink-800/50',
-                    )}
-                  >
-                    <span className={clsx('mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded text-[11px]', ROLE_STYLES[s.role] ?? 'bg-ink-700')}>
-                      {ROLE_GLYPH[s.role] ?? '•'}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="flex items-center gap-1.5">
-                        <span className="text-xs text-zinc-500">#{s.index + 1}</span>
-                        {s.edits?.length ? (
-                          <span className="chip bg-emerald-500/15 text-emerald-300" title="environment change">▦</span>
-                        ) : s.toolCalls?.length ? (
-                          <span className="chip bg-violet-500/15 text-violet-300">tool</span>
-                        ) : null}
-                        {s.mutations?.length ? (
-                          <span className="chip bg-accent/15 text-accent" title="artifact change">±{s.mutations.length}</span>
-                        ) : null}
-                        {aftSteps.has(s.index) ? (
-                          <span className="chip bg-rose-500/20 text-rose-300" title="AFT-flagged failure step">AFT</span>
-                        ) : null}
-                        {lbl && (
-                          <span className={clsx('h-2 w-2 rounded-full', {
-                            'bg-emerald-400': lbl.decision === 'correct',
-                            'bg-rose-400': lbl.decision === 'incorrect',
-                            'bg-amber-400': lbl.decision === 'unsure',
-                          })} />
-                        )}
-                      </span>
-                      <span className="block truncate text-zinc-200">{stepTitle(s)}</span>
-                    </span>
-                  </button>
-                </li>
-              )
-            })}
-          </ol>
+          <div className="min-h-0 flex-1">
+            <SpanTree
+              steps={erun.steps}
+              activeStep={activeStep}
+              onSelect={(pos) => { setPlaying(false); setActiveStep(pos) }}
+              aftSteps={aftSteps}
+              labels={labels}
+            />
+          </div>
         </div>
         </Panel>
         <PanelResizeHandle className="w-1 bg-ink-700 transition-colors hover:bg-accent/50" />
@@ -389,14 +394,7 @@ export default function TrajectoryViewer() {
         <Panel defaultSize={28} minSize={16}>
         <div className="flex h-full flex-col overflow-hidden border-l border-ink-700">
           <div data-tour="rail-tabs" className="flex border-b border-ink-700">
-            {([
-              ['step', 'Step'],
-              ['analysis', 'Reward & Verifier log'],
-              ['artifacts', `Changes${run.artifacts?.length ? ` (${run.artifacts.length})` : ''}`],
-              ['aft', 'AFT'],
-              ['labels', 'Label/Note'],
-              // AFT judging targets benchmark runs; hide it for capture sessions.
-            ] as const).filter(([p]) => p !== 'aft' || !run.sessionId).map(([p, lbl]) => (
+            {railTabs.map(([p, lbl]) => (
               <button
                 key={p}
                 data-tour={`tab-${p}`}
@@ -404,19 +402,22 @@ export default function TrajectoryViewer() {
                 title={lbl}
                 className={clsx(
                   'flex-1 px-1.5 py-2.5 text-center text-[11px] font-medium leading-tight transition-colors',
-                  panel === p ? 'bg-ink-800 text-white' : 'text-zinc-500 hover:text-zinc-300',
+                  activePanel === p ? 'bg-ink-800 text-white' : 'text-zinc-500 hover:text-zinc-300',
                 )}
               >
                 {lbl}
               </button>
             ))}
           </div>
-          <div data-tour="rail-content" className="flex-1 overflow-y-auto p-4">
-            {panel === 'step' ? (
+          {/* Inspector fills its pane (own header/tabs/scroll); other panels keep the padded scroll box. */}
+          <div data-tour="rail-content" className={activePanel === 'inspector' ? 'min-h-0 flex-1' : 'flex-1 overflow-y-auto p-4'}>
+            {activePanel === 'inspector' ? (
+              <Inspector steps={erun.steps} activeStep={activeStep} run={erun} />
+            ) : activePanel === 'step' ? (
               <StepPanel step={step} />
-            ) : panel === 'analysis' ? (
+            ) : activePanel === 'analysis' ? (
               <GradePanel grade={run.grade} failureReason={run.failureReason} verifierLog={verifierLog} />
-            ) : panel === 'aft' ? (
+            ) : activePanel === 'aft' ? (
               <AftPanel
                 run={erun}
                 task={task}
@@ -426,7 +427,7 @@ export default function TrajectoryViewer() {
                 onJumpToStep={(i) => { setPlaying(false); setActiveStep(i) }}
                 onReport={handleAftReport}
               />
-            ) : panel === 'artifacts' ? (
+            ) : activePanel === 'artifacts' ? (
               <RunArtifacts run={erun} activeStep={activeStep} onJump={(i) => { setPlaying(false); setActiveStep(i) }} />
             ) : (
               <div className="space-y-4">

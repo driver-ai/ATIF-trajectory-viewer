@@ -16,6 +16,22 @@ export function fmtDuration(sec: number | null | undefined): string {
   return s ? `${m}m ${s}s` : `${m}m`
 }
 
+/** Sub-second-aware duration for span-tree rows: null → `—`, under a second →
+ *  milliseconds (LLM/tool spans are routinely sub-second — `fmtDuration` would
+ *  collapse them all to `—`), otherwise defers to `fmtDuration`. */
+export function fmtSpanDuration(sec: number | null | undefined): string {
+  if (sec == null) return '—'
+  if (sec < 1) return `${Math.round(sec * 1000)}ms`
+  return fmtDuration(sec)
+}
+
+/** Run-level cost, Opik style: null → `—`, below a cent → `<$0.01`, else 2dp. */
+export function fmtCost(usd: number | null | undefined): string {
+  if (usd == null) return '—'
+  if (usd < 0.01) return '<$0.01'
+  return `$${usd.toFixed(2)}`
+}
+
 export function fmtPct(x: number): string {
   return `${(x * 100).toFixed(0)}%`
 }
