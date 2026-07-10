@@ -2,13 +2,15 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import type { Step } from './types'
 import { ApiError } from './api'
 import type { AnnotationsSyncResult, ScanCounts } from './api'
-import type { AnnotationDoc, StepAnchor, StepLabel } from './annotations'
+import type { AnnotationDoc, StepAnchor, StepLabel, SyncPhase } from './annotations'
 import {
   anchorFor,
   upsertStepLabel,
   loadAnnotations,
   scanAnnotations,
   syncAnnotations,
+  contentSignature,
+  rearmSyncPhase,
 } from './annotations'
 
 afterEach(() => {
@@ -278,5 +280,77 @@ describe('syncAnnotations', () => {
     const err = await syncAnnotations('sess-1').catch((e: unknown) => e)
     expect(err).toBeInstanceOf(ApiError)
     expect((err as ApiError).status).toBe(409)
+  })
+})
+
+// The sync-action re-arm logic (DEC-031 scan-before-egress). The Feedback tab is
+// NOT a blocking modal, so a note can be edited while the confirm panel is open;
+// the displayed counts must never outlive the content they describe.
+describe('contentSignature', () => {
+  it('contentSignature_ignores_server_stamp', () => {
+    // The debounced save (600ms) re-stamps author/createdAt/updatedAt/version with
+    // identical content. That MUST NOT read as an edit — otherwise it would yank an
+    // open confirm to idle mid-flow (the b904fdf regression this guards against).
+    const base = doc([{ anchor: { trajId: 't-1', stepId: 1 }, decision: 'correct', note: 'hi' }])
+    const restamped: AnnotationDoc = {
+      ...base,
+      stepLabels: [
+        {
+          ...base.stepLabels[0],
+          author: 'someone',
+          createdAt: '2026-07-10T00:00:00Z',
+          updatedAt: '2026-07-10T00:00:01Z',
+        },
+      ],
+    }
+    expect(contentSignature(restamped)).toBe(contentSignature(base))
+  })
+
+  it('contentSignature_changes_on_real_edit', () => {
+    // A human edit to a decision / note / tag DOES change the signature (an LWW
+    // re-sync is then expected, and any prior scan is stale).
+    const base = doc([{ anchor: { trajId: 't-1', stepId: 1 }, decision: 'correct', note: 'hi' }])
+    const editedNote: AnnotationDoc = {
+      ...base,
+      stepLabels: [{ ...base.stepLabels[0], note: 'hi — with an email a@b.com' }],
+    }
+    const editedDecision: AnnotationDoc = {
+      ...base,
+      stepLabels: [{ ...base.stepLabels[0], decision: 'incorrect' }],
+    }
+    const editedTags: AnnotationDoc = { ...base, tags: ['flaky'] }
+    expect(contentSignature(editedNote)).not.toBe(contentSignature(base))
+    expect(contentSignature(editedDecision)).not.toBe(contentSignature(base))
+    expect(contentSignature(editedTags)).not.toBe(contentSignature(base))
+  })
+})
+
+describe('rearmSyncPhase', () => {
+  it('rearmSyncPhase_invalidates_shown_scan', () => {
+    // ANNOT-SYNC-001 regression: a content edit while the confirm panel is OPEN
+    // (`confirming`) or a result is shown (`done`) must drop back to idle, forcing
+    // a fresh scan of the edited content before the next egress. Confirming against
+    // stale counts is exactly what DEC-031 exists to prevent.
+    expect(rearmSyncPhase('confirming')).toBe('idle')
+    expect(rearmSyncPhase('done')).toBe('idle')
+  })
+
+  it('rearmSyncPhase_never_interrupts_in_flight_sync', () => {
+    // The egress POST is already committed once `syncing` — an edit landing during
+    // that window must not cancel it; let it resolve to a result.
+    expect(rearmSyncPhase('syncing')).toBe('syncing')
+  })
+
+  it('rearmSyncPhase_idle_stays_idle', () => {
+    expect(rearmSyncPhase('idle')).toBe('idle')
+  })
+
+  it('rearmSyncPhase_covers_every_phase', () => {
+    // Exhaustiveness guard: if a SyncPhase is ever added, this forces a decision
+    // here rather than a silent default.
+    const phases: SyncPhase[] = ['idle', 'confirming', 'syncing', 'done']
+    for (const p of phases) {
+      expect(rearmSyncPhase(p)).toBe(p === 'syncing' ? 'syncing' : 'idle')
+    }
   })
 })

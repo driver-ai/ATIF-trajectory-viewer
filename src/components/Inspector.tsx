@@ -10,11 +10,14 @@ import { deriveDurations, spanKindClass, spanKindGlyph } from '../lib/spantree'
 import { fmtCost, fmtSpanDuration, fmtTokens, prettyModel } from '../lib/format'
 import {
   anchorFor,
+  contentSignature,
+  rearmSyncPhase,
   scanAnnotations,
   syncAnnotations,
   type AnnotationDoc,
   type StepAnchor,
   type StepLabel,
+  type SyncPhase,
 } from '../lib/annotations'
 import type { AnnotationsSyncResult, ScanCounts } from '../lib/api'
 import type { Run, Step } from '../lib/types'
@@ -512,21 +515,6 @@ const SYNC_DISABLED_COPY: Record<'pending' | 'missing', string> = {
     'Trajectory artifact missing — annotations stay local until it re-syncs',
 }
 
-/** Signature over the HUMAN-AUTHORED content only (decisions/notes/tags + anchors)
- *  — deliberately NOT author/createdAt/updatedAt/version, which the server stamps.
- *  The debounced save (600ms) re-stamps the doc with fresh timestamps; keying the
- *  re-arm on the full doc would treat that spurious re-stamp as an edit and yank an
- *  open confirm dialog to idle mid-flow. Content-only means only a real edit re-arms. */
-function contentSignature(doc: AnnotationDoc): string {
-  return JSON.stringify({
-    s: doc.stepLabels.map((l) => [l.anchor.trajId, l.anchor.stepId, l.decision, l.note ?? '']),
-    r: doc.runLabels.map((l) => [l.decision, l.note ?? '']),
-    t: doc.tags,
-  })
-}
-
-type SyncPhase = 'idle' | 'confirming' | 'syncing' | 'done'
-
 function SyncAnnotations({ run, doc }: { run: Run; doc: AnnotationDoc }): JSX.Element | null {
   const sessionId = run.sessionId
   const [phase, setPhase] = useState<SyncPhase>('idle')
@@ -535,13 +523,17 @@ function SyncAnnotations({ run, doc }: { run: Run; doc: AnnotationDoc }): JSX.El
   const [error, setError] = useState<string | null>(null)
   const sig = contentSignature(doc)
 
-  // Re-arm after a real content edit (an LWW re-sync is then expected), but never
-  // interrupt an open confirm or an in-flight sync — only a completed result
-  // returns to idle. Content-only `sig` already ignores the debounced save's
-  // timestamp re-stamp; this guard additionally protects the rare case of editing
-  // while the confirm dialog is open.
+  // Re-arm on a real content edit. `sig` (content-only) ignores the debounced
+  // save's timestamp re-stamp, so this fires only on a human edit — which
+  // invalidates the scan the user is looking at or has completed: drop a shown
+  // confirm panel AND a done result back to idle so the next sync re-scans the
+  // edited content before egress (DEC-031), never confirming against stale counts.
+  // `rearmSyncPhase` never interrupts an in-flight `syncing` — that egress is
+  // already committed. Clear the stale scan/result too (both unused while syncing).
   useEffect(() => {
-    setPhase((p) => (p === 'done' ? 'idle' : p))
+    setPhase(rearmSyncPhase)
+    setCounts(null)
+    setResult(null)
     setError(null)
   }, [sig])
 
