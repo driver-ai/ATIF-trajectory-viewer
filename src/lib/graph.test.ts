@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { AgentGraph } from './types'
-import { layoutGraph } from './graph'
+import { layoutGraph, safeAgentGraph } from './graph'
 
 describe('layoutGraph', () => {
   const graph: AgentGraph = {
@@ -62,5 +62,69 @@ describe('layoutGraph', () => {
     })
     expect(g.nodes).toHaveLength(1)
     expect(g.edges).toHaveLength(0)
+  })
+})
+
+describe('safeAgentGraph', () => {
+  const validGraph: AgentGraph = {
+    nodes: [
+      { id: 'root', label: 'session', kind: 'root' },
+      { id: 'a', label: 'subagent a', kind: 'subagent', trajId: 'a' },
+    ],
+    edges: [{ from: 'root', to: 'a' }],
+  }
+
+  it('passes a valid graph through unchanged', () => {
+    expect(safeAgentGraph(validGraph)).toEqual(validGraph)
+  })
+
+  // Shape guard only — these are exactly the malformed shapes that make
+  // layoutGraph throw (missing/non-array nodes, non-object input). Cycles
+  // are NOT checked here; see the dedicated test below.
+  it.each<[string, unknown]>([
+    ['empty object', {}],
+    ['nodes: null', { nodes: null, edges: [] }],
+    ['edges: null', { nodes: [{ id: 'a', label: 'a', kind: 'root' }], edges: null }],
+    ['nodes: non-array object', { nodes: {}, edges: [] }],
+    ['null', null],
+    ['undefined', undefined],
+    ['a string', 'not a graph'],
+    ['a number', 42],
+    ['a boolean', true],
+    ['an array', []],
+  ])('returns null for invalid shape: %s', (_label, raw) => {
+    expect(safeAgentGraph(raw)).toBeNull()
+  })
+
+  // Cyclic input is a PASS, not a null — dagre handles cycles fine, so the
+  // guard must not reject them. safeAgentGraph is a shape check only.
+  it('passes cyclic / self-loop / duplicate-id graphs through, and layoutGraph lays them out without throwing', () => {
+    const twoCycle: AgentGraph = {
+      nodes: [
+        { id: 'a', label: 'a', kind: 'subagent' },
+        { id: 'b', label: 'b', kind: 'subagent' },
+      ],
+      edges: [
+        { from: 'a', to: 'b' },
+        { from: 'b', to: 'a' },
+      ],
+    }
+    const selfLoop: AgentGraph = {
+      nodes: [{ id: 'a', label: 'a', kind: 'subagent' }],
+      edges: [{ from: 'a', to: 'a' }],
+    }
+    const dupId: AgentGraph = {
+      nodes: [
+        { id: 'x', label: 'first', kind: 'subagent' },
+        { id: 'x', label: 'second', kind: 'subagent' },
+      ],
+      edges: [],
+    }
+
+    for (const g of [twoCycle, selfLoop, dupId]) {
+      const safe = safeAgentGraph(g)
+      expect(safe).toEqual(g)
+      expect(() => layoutGraph(safe)).not.toThrow()
+    }
   })
 })
