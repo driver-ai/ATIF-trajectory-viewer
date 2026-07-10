@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { ApiError, fetchScan, postSync } from './api'
+import { ApiError, fetchAggregation, fetchScan, postSync } from './api'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -72,5 +72,87 @@ describe('api client', () => {
     const netErrSync = await postSync(['abc']).catch((e: unknown) => e)
     expect(netErrSync).toBeInstanceOf(TypeError)
     expect(netErrSync).not.toBeInstanceOf(ApiError)
+  })
+
+  it('fetchAggregation_parses_contract_b_and_error_paths', async () => {
+    // Happy path: parses the Contract B Aggregation payload from a
+    // same-origin, cache-busted GET — mirrors fetchScan's relative-URL
+    // assertion style (no BASE_URL concept in this codebase).
+    const aggBody = {
+      generatedAt: '2026-07-10T00:00:00Z',
+      windowDays: 30,
+      tabs: {
+        threads: {
+          count: 8,
+          countDeltaWeek: 2,
+          errorRate: null,
+          avgDurationSec: 6098,
+          totalCostUsd: 154.17,
+          histogram: { buckets: [{ date: '2026-06-11', count: 1 }], max: 3 },
+        },
+        traces: {
+          count: 18,
+          countDeltaWeek: 5,
+          errorRate: 0.0,
+          errorRateDeltaPp: 0.0,
+          avgDurationSec: 3098,
+          totalCostUsd: 154.17,
+          histogram: { buckets: [{ date: '2026-06-11', count: 1 }], max: 906 },
+        },
+        spans: {
+          count: 2431,
+          countDeltaWeek: 40,
+          errorRate: 0.004,
+          errorRateDeltaPp: 0.1,
+          avgDurationSec: 28,
+          totalCostUsd: 154.17,
+          histogram: { buckets: [{ date: '2026-06-11', count: 1 }], max: 906 },
+        },
+      },
+      threadRollups: [
+        {
+          threadKey: 'branch:owner/main',
+          codebase: 'driver',
+          branch: 'main',
+          sessionCount: 3,
+          stepCount: 314,
+          durationSec: 6098,
+          tokensTotal: 267800,
+          costUsd: 18.85,
+          lastActiveAt: '2026-07-10T00:00:00Z',
+          syncStatus: 'synced',
+          annotationsSynced: true,
+        },
+      ],
+    }
+    const aggOk = vi.fn(async (_input: unknown, _init?: RequestInit) => {
+      return new Response(JSON.stringify(aggBody), { status: 200 })
+    })
+    vi.stubGlobal('fetch', aggOk)
+    await expect(fetchAggregation()).resolves.toEqual(aggBody)
+    expect(aggOk).toHaveBeenCalledTimes(1)
+    // Exact relative URL — no BASE_URL, no absolute origin.
+    expect(aggOk.mock.calls[0][0]).toBe('/api/aggregation')
+
+    // Non-OK response (e.g. 404 in a static build w/ no backend) -> ApiError.
+    const notFound = vi.fn(async (_input: unknown, _init?: RequestInit) => {
+      return new Response('not found', { status: 404 })
+    })
+    vi.stubGlobal('fetch', notFound)
+    const err404 = await fetchAggregation().catch((e: unknown) => e)
+    expect(err404).toBeInstanceOf(ApiError)
+    expect((err404 as ApiError).status).toBe(404)
+    expect((err404 as ApiError).message).toContain('404')
+
+    // Rejected fetch (network TypeError — dead backend) propagates as a
+    // NON-ApiError, same as fetchScan/postSync's network-failure path.
+    const dead = vi.fn(async (_input: unknown, _init?: RequestInit) => {
+      throw new TypeError('fetch failed')
+    })
+    vi.stubGlobal('fetch', dead)
+    const netErr = await fetchAggregation().catch((e: unknown) => e)
+    expect(netErr).toBeInstanceOf(TypeError)
+    expect(netErr).not.toBeInstanceOf(ApiError)
+    expect((netErr as Error).message).toBe('fetch failed')
   })
 })
