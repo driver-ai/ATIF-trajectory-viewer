@@ -1,20 +1,20 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import clsx from 'clsx'
-import { useSearchParams } from 'react-router-dom'
+import { useEffect, useMemo, useState } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import GateModal from '../components/GateModal'
-import { Loading } from '../components/ui'
+import { Loading, type TriState } from '../components/ui'
 import { KpiStrip } from '../components/KpiStrip'
 import { ActivityHistogram } from '../components/ActivityHistogram'
 import { TraceExplorerTabs } from '../components/TraceExplorerTabs'
 import { FilterRow } from '../components/FilterRow'
 import { Pagination } from '../components/Pagination'
-import { SyncBadge } from '../components/SyncBadge'
-import { fmtCost, fmtDuration } from '../lib/format'
+import { ThreadsTable } from '../components/ThreadsTable'
+import { TracesTable } from '../components/TracesTable'
+import { SyncBar } from '../components/SyncBar'
 import { useDatasetStore } from '../lib/dataset'
-import { sessionRuns } from '../lib/sessions'
+import { pruneSelection, sessionRuns, toggleAll, toggleId } from '../lib/sessions'
 import { ApiError, fetchAggregation } from '../lib/api'
 import {
-  activeTabState, type FilterState, type Tab, type ThreadRow, type TraceRow,
+  activeTabState, threadRows, type FilterState, type Tab, type ThreadRow, type TraceRow,
 } from '../lib/traceExplorer'
 import type { Aggregation, Run } from '../lib/types'
 
@@ -25,13 +25,12 @@ const TABS: Tab[] = ['threads', 'traces', 'spans']
 /** The "Capture logs" list page (`research/01` §2) — Threads/Traces/Spans
  *  tabs, a KPI stat strip, a 30-day activity histogram, a filter row, and a
  *  pagination footer, composed over the pure `traceExplorer.ts` derivers.
- *  Supersedes the old flat `Sessions` list (Task 5, gap 5/16).
- *
- *  The Threads/Traces table BODIES (`ThreadsTable`/`TracesTable`/`SyncBar`)
- *  are Task 6 (PR 2, DEC-013) — this task renders lightweight placeholders in
- *  their place so the tab -> table switch, pagination, and KPI/histogram
- *  wiring can be verified end to end before Task 6 swaps them in. */
+ *  Supersedes the old flat `Sessions` list (Task 5, gap 5/16). Threads/Traces
+ *  tables + the multi-select gated-sync bar (Task 6, PR 2, DEC-013) reuse the
+ *  existing `GateModal` for egress — this page is the only place that opens
+ *  it; `TracesTable`/`SyncBar` only raise callbacks. */
 export default function TraceExplorer() {
+  const navigate = useNavigate()
   const { data, error, reload } = useDatasetStore()
   const [agg, setAgg] = useState<Aggregation | null>(null)
   const [aggError, setAggError] = useState<string | null>(null)
@@ -49,8 +48,10 @@ export default function TraceExplorer() {
 
   const [filter, setFilter] = useState<FilterState>(EMPTY_FILTER)
   const [page, setPage] = useState(0)
+  // Traces multi-select — reuses `toggleId`/`toggleAll`/`pruneSelection`
+  // wholesale from `sessions.ts` rather than reimplementing selection logic.
+  const [sel, setSel] = useState<Set<string>>(new Set())
   // Snapshot of the selected runs taken when the gate opens (null = closed).
-  // Nothing sets this yet — Task 6's SyncBar wires the trigger (gap 8/DEC-013).
   const [gateRuns, setGateRuns] = useState<Run[] | null>(null)
 
   const loadAggregation = () => {
@@ -85,6 +86,23 @@ export default function TraceExplorer() {
     traces: agg?.tabs.traces.count ?? 0,
     spans: agg?.tabs.spans.count ?? 0,
   }
+
+  // Gate + tri-state header always scope to the FILTERED uploadable set
+  // (`activeTabState.filteredUploadableIds`), never the global set — so the
+  // header checkbox and the visible rows always agree (gap 11).
+  const uploadableIds = state?.filteredUploadableIds ?? []
+  const uploadableKey = uploadableIds.join(',')
+  useEffect(() => {
+    setSel((prev) => {
+      const next = pruneSelection(prev, uploadableIds)
+      return next.size === prev.size ? prev : next
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on content, not identity
+  }, [uploadableKey])
+
+  const selectedCount = uploadableIds.filter((id) => sel.has(id)).length
+  const allState: TriState =
+    selectedCount === 0 ? 'none' : selectedCount === uploadableIds.length ? 'all' : 'some'
 
   if (error) return <div className="p-8 text-rose-400">Failed to load dataset: {error}</div>
   if (!data) return <Loading />
@@ -130,15 +148,49 @@ export default function TraceExplorer() {
             )}
           </div>
         ) : tab === 'threads' ? (
-          <ThreadsPlaceholder rows={state.rows as ThreadRow[]} focusGroup={focusGroup} />
+          <ThreadsTable
+            rows={state.rows as ThreadRow[]}
+            focusGroup={focusGroup}
+            onFocusThread={(threadKey) => {
+              // A thread row is a group (no single run id) — it never
+              // navigates; it focuses/filters the Traces tab by that thread's
+              // branch instead (DEC-019). Looked up from the FULL (unpaginated,
+              // unfiltered) thread list so it works regardless of which page
+              // the clicked row was on.
+              const match = agg ? threadRows(agg).find((r) => r.threadKey === threadKey) : undefined
+              setTab('traces')
+              setFilter((f) => ({ ...f, query: match?.branch && match.branch !== '—' ? match.branch : '' }))
+            }}
+          />
         ) : tab === 'traces' ? (
-          <TracesPlaceholder rows={state.rows as TraceRow[]} />
+          <TracesTable
+            rows={state.rows as TraceRow[]}
+            sel={sel}
+            allState={allState}
+            onToggle={(id) => setSel((prev) => toggleId(prev, id))}
+            onToggleAll={() => setSel((prev) => toggleAll(prev, uploadableIds))}
+            onRowClick={(row) => {
+              // Row-click routing (DEC-019): Traces -> the plan-05 V2 detail
+              // page, falling back to the legacy session detail route when
+              // `taskId` is absent.
+              if (row.taskId) navigate(`/tasks/${row.taskId}/runs/${row.id}`)
+              else if (row.sessionId) navigate(`/sessions/${row.sessionId}`)
+            }}
+          />
         ) : (
           <div className="card p-7 text-center text-sm text-zinc-500">
             Spans table coming soon (plan 07).
           </div>
         )}
       </div>
+
+      {tab === 'traces' && (
+        <SyncBar
+          selCount={selectedCount}
+          total={uploadableIds.length}
+          onUpload={() => setGateRuns(runs.filter((r) => sel.has(r.id)))}
+        />
+      )}
 
       {state && <Pagination page={state.page} pageCount={state.pageCount} onPage={setPage} />}
 
@@ -151,62 +203,6 @@ export default function TraceExplorer() {
           }}
         />
       )}
-    </div>
-  )
-}
-
-/** Placeholder Threads row list — Task 6 swaps this for the real
- *  `<ThreadsTable>` (columns, click-to-focus-Traces). Preserves the `?group=`
- *  scroll-into-view/highlight behavior from the retired `Sessions.tsx`. */
-function ThreadsPlaceholder({ rows, focusGroup }: { rows: ThreadRow[]; focusGroup: string | null }) {
-  const focusRef = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (focusGroup) focusRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' })
-  }, [focusGroup, rows])
-
-  return (
-    <div className="card divide-y divide-ink-800">
-      {rows.map((r) => {
-        const isFocus = r.threadKey === focusGroup
-        return (
-          <div
-            key={r.threadKey}
-            ref={isFocus ? focusRef : undefined}
-            className={clsx('flex items-center gap-3 px-4 py-2.5', isFocus && 'bg-accent/10')}
-          >
-            <span className="min-w-0 flex-1 truncate font-mono text-sm text-zinc-200">
-              {r.codebase}@{r.branch}
-            </span>
-            <SyncBadge syncStatus={r.syncBadge} annotationsSynced={r.annotationsSynced} />
-            <span className="w-14 shrink-0 text-right text-xs tabular-nums text-zinc-400">{r.sessionCount}</span>
-            <span className="w-14 shrink-0 text-right text-xs tabular-nums text-zinc-400">{r.lastActive}</span>
-            <span className="w-16 shrink-0 text-right text-xs tabular-nums text-zinc-400">
-              {fmtDuration(r.durationSec)}
-            </span>
-          </div>
-        )
-      })}
-    </div>
-  )
-}
-
-/** Placeholder Traces row list — Task 6 swaps this for the real
- *  `<TracesTable>` (tri-state select-all, whole-row click routing). */
-function TracesPlaceholder({ rows }: { rows: TraceRow[] }) {
-  return (
-    <div className="card divide-y divide-ink-800">
-      {rows.map((r) => (
-        <div key={r.id} className="flex items-center gap-3 px-4 py-2.5">
-          <span className="min-w-0 flex-1 truncate text-sm text-zinc-200">{r.firstMessage}</span>
-          <SyncBadge syncStatus={r.syncBadge} annotationsSynced={r.annotationsSynced} />
-          <span className="w-16 shrink-0 text-right text-xs tabular-nums text-zinc-400">
-            {fmtDuration(r.durationSec)}
-          </span>
-          <span className="w-16 shrink-0 text-right text-xs tabular-nums text-zinc-400">
-            {fmtCost(r.costUsd)}
-          </span>
-        </div>
-      ))}
     </div>
   )
 }
