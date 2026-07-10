@@ -1,6 +1,9 @@
 import type { Dataset, Run } from './types'
+import type { SyncStatus } from './theme'
 
-export type SyncStatus = 'synced' | 'pending' | 'missing'
+// DEC-016 — declared once in theme.ts; re-exported here so existing imports
+// (`import { type SyncStatus } from './sessions'`) keep working unchanged.
+export type { SyncStatus }
 
 /** Scan finding types marked low-signal in the honest gate. */
 export const LOW_SIGNAL_TYPES: ReadonlySet<string> = new Set([

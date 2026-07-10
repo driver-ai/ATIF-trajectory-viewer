@@ -29,6 +29,7 @@ import {
   type StepLabel,
 } from '../lib/annotations'
 import type { HumanLabel, LabelDecision, Mutation, Run, Step } from '../lib/types'
+import { DECISION_STYLES } from '../lib/theme'
 
 const MUT_STYLES: Record<Mutation['kind'], string> = {
   file: 'bg-sky-500/15 text-sky-300',
@@ -142,12 +143,6 @@ const ROLE_GLYPH: Record<string, string> = {
   assistant: '✦',
   system: '⚙',
   tool: '↩',
-}
-
-const DECISION_STYLES: Record<LabelDecision, string> = {
-  correct: 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30',
-  incorrect: 'bg-rose-500/15 text-rose-300 ring-1 ring-rose-500/30',
-  unsure: 'bg-amber-500/15 text-amber-300 ring-1 ring-amber-500/30',
 }
 
 export default function TrajectoryViewer() {

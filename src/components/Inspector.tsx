@@ -21,6 +21,7 @@ import {
 } from '../lib/annotations'
 import type { AnnotationsSyncResult, ScanCounts } from '../lib/api'
 import type { Run, Step } from '../lib/types'
+import { DECISION_STYLES } from '../lib/theme'
 
 // ---------------------------------------------------------------------------
 // Opik-style run inspector for session runs (Task 6). Header chips summarize the
@@ -405,12 +406,6 @@ function fmtClockTime(ts: string | null | undefined): string | null {
 // ---------------------------------------------------------------------------
 
 const DECISIONS = ['correct', 'incorrect', 'unsure'] as const
-
-const DECISION_STYLES: Record<StepLabel['decision'], string> = {
-  correct: 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30',
-  incorrect: 'bg-rose-500/15 text-rose-300 ring-1 ring-rose-500/30',
-  unsure: 'bg-amber-500/15 text-amber-300 ring-1 ring-amber-500/30',
-}
 
 function sameAnchor(a: StepAnchor, b: StepAnchor): boolean {
   return a.trajId === b.trajId && a.stepId === b.stepId

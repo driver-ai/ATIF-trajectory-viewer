@@ -66,8 +66,9 @@ describe('SPAN_TYPE_STYLES', () => {
     const kinds: SpanType[] = ['llm_call', 'tool', 'subagent', 'general']
     for (const k of kinds) {
       expect(SPAN_TYPE_STYLES[k]).toBeDefined()
-      expect(typeof SPAN_TYPE_STYLES[k]).toBe('string')
-      expect(SPAN_TYPE_STYLES[k].length).toBeGreaterThan(0)
+      // DEC-015: list-side span styles are objects (swatch class + label), not bare strings.
+      expect(SPAN_TYPE_STYLES[k].label.length).toBeGreaterThan(0)
+      expect(SPAN_TYPE_STYLES[k].swatch.length).toBeGreaterThan(0)
     }
   })
 })
@@ -88,8 +89,10 @@ describe('SYNC_BADGE_STYLES', () => {
     const states: BadgeState[] = ['local', 'synced', 'annotations']
     for (const s of states) {
       expect(SYNC_BADGE_STYLES[s]).toBeDefined()
-      expect(typeof SYNC_BADGE_STYLES[s]).toBe('string')
-      expect(SYNC_BADGE_STYLES[s].length).toBeGreaterThan(0)
+      // Contract E: 3-state badge carries glyph + label + cls (object), not a bare string.
+      expect(SYNC_BADGE_STYLES[s].label.length).toBeGreaterThan(0)
+      expect(SYNC_BADGE_STYLES[s].cls.length).toBeGreaterThan(0)
+      expect(SYNC_BADGE_STYLES[s].glyph.length).toBeGreaterThan(0)
     }
   })
 })
