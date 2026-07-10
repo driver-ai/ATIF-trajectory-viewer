@@ -81,8 +81,9 @@ export function upsertStepLabel(
 }
 
 /** The empty doc a session run starts from when the backend has nothing (or is
- *  unreachable) — labeling still works offline against it. */
-function emptyDoc(sessionId: string): AnnotationDoc {
+ *  unreachable) — labeling still works offline against it. Exported so the viewer
+ *  can seed its optimistic state while a load is in flight (one shape, one place). */
+export function emptyDoc(sessionId: string): AnnotationDoc {
   return { version: 1, sessionId, stepLabels: [], runLabels: [], tags: [] }
 }
 

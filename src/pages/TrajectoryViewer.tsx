@@ -20,6 +20,7 @@ import { FORMAT_LABELS, ROLE_STYLES, fmtDuration, fmtReward, fmtTokens, prettyMo
 import { useDatasetStore, useLookups, useRunSteps } from '../lib/dataset'
 import {
   anchorFor,
+  emptyDoc,
   loadAnnotations,
   saveAnnotations,
   upsertStepLabel,
@@ -564,7 +565,7 @@ export default function TrajectoryViewer() {
                 activeStep={activeStep}
                 run={erun}
                 annotations={{
-                  doc: doc ?? { version: 1, sessionId: run.id, stepLabels: [], runLabels: [], tags: [] },
+                  doc: doc ?? emptyDoc(run.id),
                   onUpsertLabel: applyLabel,
                   onSetTags: applySetTags,
                   onJumpToStep: (pos) => { setPlaying(false); setActiveStep(pos) },
