@@ -1,23 +1,14 @@
 import clsx from 'clsx'
 import { useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import {
-  Rocket, FolderTree, Upload as UploadIcon, Sparkles, MessagesSquare,
-  PanelLeftClose, PanelLeftOpen, Compass, BarChart3, type LucideIcon,
-} from 'lucide-react'
+import { PanelLeftClose, PanelLeftOpen, Compass } from 'lucide-react'
 import { useDataset } from '../lib/dataset'
 import { startTour, buildTourSteps } from '../lib/tour'
+import { NAV_ITEMS } from '../lib/nav'
 
-const nav: { to: string; label: string; Icon: LucideIcon; end?: boolean }[] = [
-  { to: '/sessions', label: 'Sessions', Icon: MessagesSquare },
-  { to: '/quickstart', label: 'Quick start', Icon: Rocket },
-  { to: '/showcase', label: 'Feature showcase', Icon: Sparkles },
-  { to: '/tasks', label: 'Tasks', Icon: FolderTree },
-  { to: '/insights', label: 'AFT insights', Icon: BarChart3 },
-  { to: '/upload', label: 'Upload', Icon: UploadIcon },
-]
-// The /overview leaderboard page is still URL-reachable but intentionally
-// not surfaced in the sidebar — open it via /overview directly.
+// DEC-007 — nav rail collapsed to 4 destinations (NAV_ITEMS, lib/nav.ts).
+// Sessions/Showcase/Tasks/Overview drop out of the sidebar but remain
+// URL-reachable (DEC-003 — nothing is deleted).
 
 const NAV_KEY = 'tv-nav-collapsed'
 
@@ -61,7 +52,7 @@ export default function Layout() {
         </div>
 
         <nav className="mt-6 flex w-full flex-col gap-1">
-          {nav.map((n) => {
+          {NAV_ITEMS.map((n) => {
             const active = n.end ? loc.pathname === '/' : loc.pathname.startsWith(n.to)
             return (
               <NavLink
