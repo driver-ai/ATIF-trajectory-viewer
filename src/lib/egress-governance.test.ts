@@ -54,4 +54,29 @@ describe('egress governance', () => {
     // no other module may reference the raw fetch/post primitives.
     expect(referencing).toEqual(['lib/annotations.ts'])
   })
+
+  it('annotations_sync_egress_referenced_by_exactly_one_module', () => {
+    const sources = walk(SRC_DIR).filter(
+      (f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f),
+    )
+    expect(sources.length).toBeGreaterThan(0)
+
+    // A SEPARATE pin for the plan-06 sync primitives (capture-viewer DEC-033, G4):
+    // `\bpostAnnotations\b` above does NOT match `postAnnotationsSync` (no word
+    // boundary before `Sync`), so these need their own it-block — do not widen the
+    // existing regex.
+    const referencing = sources
+      .filter((f) =>
+        /\b(postAnnotationsSync|fetchAnnotationsScan)\b/.test(
+          fs.readFileSync(f, 'utf8'),
+        ),
+      )
+      .map((f) => path.relative(SRC_DIR, f))
+      .sort()
+
+    // annotations.ts defines both sync/scan egress primitives; the exported
+    // dispatchers (syncAnnotations/scanAnnotations) are the only surface the
+    // Feedback-tab action touches, so no other module references the primitives.
+    expect(referencing).toEqual(['lib/annotations.ts'])
+  })
 })

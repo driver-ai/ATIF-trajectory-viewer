@@ -1,8 +1,15 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import type { Step } from './types'
 import { ApiError } from './api'
+import type { AnnotationsSyncResult, ScanCounts } from './api'
 import type { AnnotationDoc, StepAnchor, StepLabel } from './annotations'
-import { anchorFor, upsertStepLabel, loadAnnotations } from './annotations'
+import {
+  anchorFor,
+  upsertStepLabel,
+  loadAnnotations,
+  scanAnnotations,
+  syncAnnotations,
+} from './annotations'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -184,5 +191,92 @@ describe('loadAnnotations', () => {
     const err = await loadAnnotations('sess-x').catch((e: unknown) => e)
     expect(err).toBeInstanceOf(ApiError)
     expect((err as ApiError).status).toBe(500)
+  })
+})
+
+// The plan-06 sync client (DEC-032/DEC-033): scan counts fetched BEFORE egress,
+// then a strict-confirm POST. Both go through the exported dispatchers, which
+// delegate to un-exported egress primitives (governance-pinned in
+// egress-governance.test.ts). Same mocked-fetch idiom as loadAnnotations above.
+describe('scanAnnotations', () => {
+  it('scanAnnotations_parses_counts', async () => {
+    // Pre-egress note-PII counts for the confirm affordance (GET, no body).
+    const counts: ScanCounts = {
+      session_id: 'sess-1',
+      by_type: { 'Email address': 2, 'Phone number': 1 },
+    }
+    const getOk = vi.fn(async (_input: unknown, _init?: RequestInit) => {
+      return new Response(JSON.stringify(counts), { status: 200 })
+    })
+    vi.stubGlobal('fetch', getOk)
+
+    await expect(scanAnnotations('sess-1')).resolves.toEqual(counts)
+    expect(getOk).toHaveBeenCalledTimes(1)
+    expect(getOk.mock.calls[0][0]).toBe('/api/sessions/sess-1/annotations/scan')
+    // GET — no method / no body.
+    expect(getOk.mock.calls[0][1]?.method ?? 'GET').toBe('GET')
+  })
+
+  it('scanAnnotations_throws_ApiError', async () => {
+    // Unknown session → 404; the structured status surfaces (parseOk throws).
+    const notFound = vi.fn(async (_input: unknown, _init?: RequestInit) => {
+      return new Response('unknown session', { status: 404 })
+    })
+    vi.stubGlobal('fetch', notFound)
+    const err = await scanAnnotations('sess-x').catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(ApiError)
+    expect((err as ApiError).status).toBe(404)
+  })
+})
+
+describe('syncAnnotations', () => {
+  it('syncAnnotations_posts_confirm', async () => {
+    // Strict `{confirm: true}` JSON POST; the flat result rides straight back.
+    const result: AnnotationsSyncResult = {
+      ok: true,
+      s3_key: 'org-hash/codebase/branch/sess-1/annotations.json',
+      etag: '"deadbeef"',
+    }
+    const postOk = vi.fn(async (_input: unknown, _init?: RequestInit) => {
+      return new Response(JSON.stringify(result), { status: 200 })
+    })
+    vi.stubGlobal('fetch', postOk)
+
+    await expect(syncAnnotations('sess-1')).resolves.toEqual(result)
+    expect(postOk).toHaveBeenCalledTimes(1)
+    expect(postOk.mock.calls[0][0]).toBe('/api/sessions/sess-1/annotations/sync')
+    const init = postOk.mock.calls[0][1]!
+    expect(init.method).toBe('POST')
+    expect((init.headers as Record<string, string>)['Content-Type']).toBe(
+      'application/json',
+    )
+    expect(JSON.parse(init.body as string)).toEqual({ confirm: true })
+  })
+
+  it('syncAnnotations_surfaces_flat_ok_false', async () => {
+    // Upload/KMS failure rides back as 200 + ok:false (continue-on-error, matching
+    // POST /api/sync) — NOT thrown; the action renders the error inline.
+    const okFalse: AnnotationsSyncResult = {
+      ok: false,
+      error: 'AccessDenied: kms:GenerateDataKey',
+      s3_key: 'org-hash/codebase/branch/sess-1/annotations.json',
+    }
+    const f = vi.fn(async (_input: unknown, _init?: RequestInit) => {
+      return new Response(JSON.stringify(okFalse), { status: 200 })
+    })
+    vi.stubGlobal('fetch', f)
+    await expect(syncAnnotations('sess-1')).resolves.toEqual(okFalse)
+  })
+
+  it('syncAnnotations_throws_ApiError', async () => {
+    // A guard/transport failure (single-flight 409 here) throws — the UI branches
+    // on the structured status, distinct from a 200 ok:false.
+    const conflict = vi.fn(async (_input: unknown, _init?: RequestInit) => {
+      return new Response('annotations sync already in progress', { status: 409 })
+    })
+    vi.stubGlobal('fetch', conflict)
+    const err = await syncAnnotations('sess-1').catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(ApiError)
+    expect((err as ApiError).status).toBe(409)
   })
 })
