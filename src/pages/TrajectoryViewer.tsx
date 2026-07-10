@@ -437,10 +437,14 @@ export default function TrajectoryViewer() {
                   </button>
                 </div>
                 {run.groupKey && (
+                  // Repointed straight at /capture (plan 06, Task 5, gap 16) —
+                  // the old /sessions?group=<key> target now redirects through
+                  // plan 04's /sessions -> /capture Navigate, which drops the
+                  // query string. This form survives that redirect intact.
                   <Link
-                    to={`/sessions?group=${encodeURIComponent(run.groupKey)}`}
+                    to={`/capture?tab=threads&group=${encodeURIComponent(run.groupKey)}`}
                     className="btn-ghost"
-                    title="Open this thread in Sessions"
+                    title="Open this thread in Capture logs"
                   >
                     Thread ↗
                   </Link>

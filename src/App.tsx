@@ -4,7 +4,7 @@ import { RoutedErrorBoundary } from './components/AppErrorBoundary'
 import Layout from './components/Layout'
 import Overview from './pages/Overview'
 import QuickStart from './pages/QuickStart'
-import Sessions from './pages/Sessions'
+import TraceExplorer from './pages/TraceExplorer'
 import SessionDetail from './pages/SessionDetail'
 import Showcase from './pages/Showcase'
 import AftInsights from './pages/AftInsights'
@@ -37,7 +37,7 @@ export default function App() {
             {/* DEC-007 — landing repointed to /capture; /sessions kept as a
                 redirect so old links/bookmarks keep working (DEC-003). */}
             <Route index element={<Navigate to="/capture" replace />} />
-            <Route path="capture" element={<Sessions />} /> {/* plan 06 swaps in TraceExplorer */}
+            <Route path="capture" element={<TraceExplorer />} /> {/* plan 06 Task 5 — supersedes Sessions */}
             <Route path="sessions" element={<Navigate to="/capture" replace />} />
             <Route path="sessions/:id" element={<SessionDetail />} /> {/* RETAINED — plans 05/06 depend on it; ?group= thread link preserved */}
             <Route path="quickstart" element={<QuickStart />} />

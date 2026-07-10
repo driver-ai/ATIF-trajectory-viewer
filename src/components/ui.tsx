@@ -1,7 +1,35 @@
 import clsx from 'clsx'
-import type { ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import { STATUS_STYLES } from '../lib/format'
 import type { Stat } from '../lib/types'
+
+// Re-homed from `Sessions.tsx` (plan 06, Task 5, gap 5) before that page was
+// retired — a shared tri-state checkbox used by the Threads/Traces tables'
+// select-all header. `onClick` stopPropagation is preserved so a whole-row
+// click (row navigation) never toggles the checkbox underneath it.
+export type TriState = 'all' | 'some' | 'none'
+
+export function Tri({ state, onChange, disabled, title }: {
+  state: TriState
+  onChange: () => void
+  disabled?: boolean
+  title?: string
+}) {
+  const ref = useRef<HTMLInputElement>(null)
+  useEffect(() => { if (ref.current) ref.current.indeterminate = state === 'some' }, [state])
+  return (
+    <input
+      ref={ref}
+      type="checkbox"
+      checked={state === 'all'}
+      onChange={onChange}
+      onClick={(e) => e.stopPropagation()}
+      disabled={disabled}
+      title={title}
+      className="h-3.5 w-3.5 shrink-0 cursor-pointer accent-accent disabled:cursor-not-allowed disabled:opacity-40"
+    />
+  )
+}
 
 export function StatusBadge({ status }: { status: string }) {
   return (
