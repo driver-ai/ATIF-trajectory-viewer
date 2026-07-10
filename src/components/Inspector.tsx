@@ -1,0 +1,503 @@
+import { useMemo, useState } from 'react'
+import clsx from 'clsx'
+import { ChevronDown, ChevronRight, Clock, Cpu, DollarSign, Hash, Timer, Zap } from 'lucide-react'
+import Markdown from './Markdown'
+import CodeBlock from './CodeBlock'
+import { ArcGridView, tryParseArcGrids } from './ArcGrid'
+import { Pill } from './ui'
+import { SUBAGENT_PREFIX } from './SessionTranscript'
+import { deriveDurations, spanKindClass, spanKindGlyph } from '../lib/spantree'
+import { fmtCost, fmtSpanDuration, fmtTokens, prettyModel } from '../lib/format'
+import type { Run, Step } from '../lib/types'
+
+// ---------------------------------------------------------------------------
+// Opik-style run inspector for session runs (Task 6). Header chips summarize the
+// selected span (timestamp / duration / tokens / model + run-level cost once);
+// two tabs — Messages (role→bubble conversation, adapting SessionTranscript's
+// idiom) and Details (Input/Output per span kind + a Metadata section). Every
+// payload-v2 read is optional/guarded so pre-v2 and benchmark runs still render:
+// span selection degrades to the single selected step (mapped by role), the
+// finish reason surfaces only when present, and MetadataView tolerates
+// empty/nested/null/non-object metadata. This component is standalone — Task 7
+// wires it into TrajectoryViewer's per-run-type rail.
+// ---------------------------------------------------------------------------
+
+/** Tab enum — extensible; plan 05 adds a persisted `'feedback'` tab. */
+export type InspectorTab = 'messages' | 'details'
+
+interface InspectorProps {
+  /** Full loaded steps — needed to find the selected span's immediate children. */
+  steps: Step[]
+  /** ARRAY POSITION of the selected span (never `step.index`). */
+  activeStep: number
+  /** For run-level cost/tokens in the header. */
+  run: Run
+}
+
+/** Chat-bubble styling per role. Extends SessionTranscript's ROLE_AVATAR so ALL
+ *  roles are styled — assistant + system are no longer unstyled (the Messages tab
+ *  must map every role, including benchmark/pre-v2 rows selected by role). */
+const ROLE_AVATAR: Record<string, { icon: string; name: string; cls: string; bubble: string; side: 'left' | 'right' }> = {
+  user: { icon: '🧑‍💼', name: 'User', cls: 'bg-sky-500/15 ring-sky-500/30', bubble: 'rounded-tl-sm bg-sky-500/10 text-zinc-100', side: 'left' },
+  agent: { icon: '🤖', name: 'Agent', cls: 'bg-violet-500/15 ring-violet-500/30', bubble: 'rounded-tr-sm bg-violet-500/10 text-zinc-100', side: 'right' },
+  assistant: { icon: '✦', name: 'Assistant', cls: 'bg-violet-500/15 ring-violet-500/30', bubble: 'rounded-tr-sm bg-violet-500/10 text-zinc-100', side: 'right' },
+  system: { icon: '⚙', name: 'System', cls: 'bg-amber-500/15 ring-amber-500/30', bubble: 'rounded-tl-sm bg-amber-500/10 text-zinc-200', side: 'left' },
+  tool: { icon: '🛠', name: 'Tool result', cls: 'bg-emerald-500/15 ring-emerald-500/30', bubble: 'rounded-tl-sm bg-emerald-500/10 text-zinc-100', side: 'left' },
+}
+
+export function Inspector({ steps, activeStep, run }: InspectorProps): JSX.Element {
+  const [tab, setTab] = useState<InspectorTab>('messages')
+  // Position-aligned durations (approximate — see deriveDurations); indexed by
+  // ARRAY POSITION, matching `activeStep`.
+  const durations = useMemo(() => deriveDurations(steps), [steps])
+
+  if (steps.length === 0) {
+    return <div className="p-4 text-sm text-zinc-600">No span selected.</div>
+  }
+
+  // Clamp to a valid position defensively; the viewer keys `activeStep` by array
+  // position, but a stale index shouldn't crash the inspector.
+  const pos = Math.min(Math.max(0, activeStep), steps.length - 1)
+  const step = steps[pos]
+  const durationSec = durations[pos] ?? null
+
+  const tok = (step.tokens?.prompt ?? 0) + (step.tokens?.completion ?? 0)
+  const cached = step.tokens?.cached
+  // Run-level cost only — no per-step cost exists. Shown once in the header.
+  const costUsd = run.tokens?.costUsd ?? run.costUsd ?? null
+  const timeLabel = fmtClockTime(step.timestamp)
+
+  return (
+    <div className="flex h-full flex-col">
+      {/* Header: span summary chips (run-level cost shown once). */}
+      <div className="border-b border-ink-700 px-3 py-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {timeLabel && (
+            <HeaderChip icon={<Clock size={12} />} title={step.timestamp ?? undefined}>
+              {timeLabel}
+            </HeaderChip>
+          )}
+          <HeaderChip
+            icon={<Timer size={12} />}
+            title="Derived duration — approximate (computed from step timestamps)"
+          >
+            {fmtSpanDuration(durationSec)}
+          </HeaderChip>
+          {tok > 0 && (
+            <HeaderChip icon={<Hash size={12} />} title="prompt + completion tokens">
+              {fmtTokens(tok)} tok
+              {cached != null && (
+                <span className="inline-flex items-center gap-0.5 text-zinc-500" title="cached prompt tokens">
+                  <Zap size={11} />
+                  {fmtTokens(cached)}
+                </span>
+              )}
+            </HeaderChip>
+          )}
+          {step.model && (
+            <HeaderChip icon={<Cpu size={12} />} title={step.model}>
+              {prettyModel(step.model)}
+            </HeaderChip>
+          )}
+          {costUsd != null && (
+            <HeaderChip
+              icon={<DollarSign size={12} />}
+              title="run total cost"
+              className="bg-emerald-500/10 text-emerald-300"
+            >
+              {fmtCost(costUsd)}
+            </HeaderChip>
+          )}
+        </div>
+        {/* plan-05: a tags row goes here (not built in plan 04). */}
+      </div>
+
+      {/* Tab switcher. */}
+      <div className="flex border-b border-ink-700">
+        {(['messages', 'details'] as const).map((t) => (
+          <button
+            key={t}
+            type="button"
+            onClick={() => setTab(t)}
+            className={clsx(
+              'flex-1 px-3 py-2.5 text-center text-[11px] font-medium capitalize transition-colors',
+              tab === t ? 'bg-ink-800 text-white' : 'text-zinc-500 hover:text-zinc-300',
+            )}
+          >
+            {t}
+          </button>
+        ))}
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-4">
+        {tab === 'messages' ? (
+          <MessagesTab steps={steps} pos={pos} />
+        ) : (
+          <DetailsTab step={step} />
+        )}
+      </div>
+    </div>
+  )
+}
+
+function HeaderChip({
+  icon,
+  children,
+  title,
+  className,
+}: {
+  icon: React.ReactNode
+  children: React.ReactNode
+  title?: string
+  className?: string
+}) {
+  return (
+    <span
+      title={title}
+      className={clsx(
+        'inline-flex items-center gap-1 rounded-md bg-ink-800 px-2 py-1 text-[11px] tabular-nums text-zinc-400',
+        className,
+      )}
+    >
+      <span className="text-zinc-500">{icon}</span>
+      {children}
+    </span>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Messages tab — the selected span's conversation as role→bubble.
+// ---------------------------------------------------------------------------
+
+function MessagesTab({ steps, pos }: { steps: Step[]; pos: number }): JSX.Element {
+  const selected = steps[pos]
+  // Feed selection: the selected step, plus — when it is a subagent-boundary /
+  // parent (has immediate children, i.e. steps whose `parentIndex` === this
+  // position) — its immediate child steps. A leaf span shows just itself.
+  //
+  // Degradation: pre-v2 / benchmark rows carry no `parentIndex`, so the child
+  // query is empty and the feed collapses to the single selected step, which
+  // renders via role→bubble (all roles styled) — so the tab still populates and
+  // is never empty for a normal step.
+  const feed = useMemo(() => {
+    const children = steps.filter((s, i) => i !== pos && s.parentIndex === pos)
+    return children.length ? [selected, ...children] : [selected]
+  }, [steps, pos, selected])
+
+  // Finish reason: rendered ONLY if `step.metadata.stop_reason` is present.
+  // Plan 03 v1 does NOT emit it (it lives in `step.extra`) — forward-compatible,
+  // never assumed, never a blocker.
+  const stopReason = readStopReason(selected.metadata)
+
+  if (feed.length === 0) {
+    return <p className="text-sm text-zinc-600">No messages for this span.</p>
+  }
+
+  return (
+    <div className="space-y-3">
+      {stopReason && (
+        <div className="flex items-center gap-2 text-[11px] text-zinc-500">
+          <span className="uppercase tracking-wide">Finish reason</span>
+          <span className="chip bg-zinc-500/15 text-zinc-300">{stopReason}</span>
+        </div>
+      )}
+      {feed.map((s, i) => {
+        const key = `${s.index}-${i}`
+        if (s.role === 'system' && (s.text ?? '').startsWith(SUBAGENT_PREFIX)) {
+          return <Divider key={key} label={s.text ?? ''} />
+        }
+        return <Bubble key={key} step={s} />
+      })}
+    </div>
+  )
+}
+
+/** Read a `stop_reason` from curated metadata, guarding non-object metadata and
+ *  non-scalar values. Returns null when absent — never throws. */
+function readStopReason(metadata: unknown): string | null {
+  if (typeof metadata !== 'object' || metadata === null) return null
+  const v = (metadata as Record<string, unknown>).stop_reason
+  return typeof v === 'string' || typeof v === 'number' ? String(v) : null
+}
+
+function Divider({ label }: { label: string }) {
+  return (
+    <div className="flex items-center gap-3 py-1">
+      <span className="h-px flex-1 bg-ink-700" />
+      <span className="min-w-0 shrink truncate font-mono text-[11px] text-zinc-500">{label}</span>
+      <span className="h-px flex-1 bg-ink-700" />
+    </div>
+  )
+}
+
+/** Collapsed-by-default block; its CodeBlock child mounts only while open
+ *  (observations can reach tens of thousands of chars). */
+function CollapsedBlock({ label, content, language }: { label: string; content: string; language?: string }) {
+  const [open, setOpen] = useState(false)
+  const empty = content.length === 0
+  return (
+    <div className="min-w-0">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        disabled={empty}
+        className="flex w-full items-center gap-1.5 rounded-lg border border-ink-700/70 bg-ink-900/60 px-2.5 py-1.5 text-left text-[11px] text-zinc-400 transition-colors hover:text-zinc-200 disabled:cursor-default disabled:hover:text-zinc-400"
+      >
+        {open ? <ChevronDown size={12} className="shrink-0" /> : <ChevronRight size={12} className="shrink-0" />}
+        <span className="truncate font-mono text-violet-300">{label}</span>
+        <span className="ml-auto shrink-0 tabular-nums text-zinc-600">
+          {empty ? 'empty' : `${content.length.toLocaleString()} chars`}
+        </span>
+      </button>
+      {open && !empty && (
+        <CodeBlock content={content} language={language} lineNumbers={false} className="mt-1 max-h-96" />
+      )}
+    </div>
+  )
+}
+
+function Bubble({ step }: { step: Step }) {
+  const a = ROLE_AVATAR[step.role] ?? {
+    icon: '•',
+    name: step.role,
+    cls: 'bg-ink-800 ring-ink-700',
+    bubble: 'bg-ink-800 text-zinc-200',
+    side: 'left' as const,
+  }
+  const isLeft = a.side === 'left'
+  const toolCalls = step.toolCalls ?? []
+  const hasText = !!(step.reasoning || step.text)
+  const hasBody = hasText || toolCalls.length > 0 || !!step.observation
+  return (
+    <div className={clsx('flex gap-2', isLeft ? 'flex-row' : 'flex-row-reverse')}>
+      <div className={clsx('grid h-7 w-7 shrink-0 place-items-center rounded-full text-sm ring-1', a.cls)}>{a.icon}</div>
+      <div className={clsx('min-w-0 max-w-[85%] rounded-2xl px-3 py-2 text-sm', a.bubble)}>
+        <div className={clsx('mb-0.5 text-[10px] uppercase tracking-wide text-zinc-500', !isLeft && 'text-right')}>{a.name}</div>
+        {step.reasoning && (
+          <div className="mb-2 border-l-2 border-ink-600 pl-2.5 text-zinc-400">
+            <Markdown content={step.reasoning} />
+          </div>
+        )}
+        {step.text && <Markdown content={step.text} />}
+        {toolCalls.length > 0 && (
+          <div className={clsx('space-y-1.5', hasText && 'mt-2')}>
+            {toolCalls.map((tc, i) => (
+              <CollapsedBlock key={i} label={tc.name} content={tc.args ?? ''} language="json" />
+            ))}
+          </div>
+        )}
+        {step.observation && (
+          <div className={clsx((hasText || toolCalls.length > 0) && 'mt-2')}>
+            <CollapsedBlock label="observation" content={step.observation} />
+          </div>
+        )}
+        {!hasBody && <span className="text-zinc-600">…</span>}
+      </div>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Details tab — Input/Output per span kind + a Metadata section. Mirrors the
+// StepPanel Step-tab rendering (Field / SmartContent / prettyJson idiom).
+// ---------------------------------------------------------------------------
+
+function DetailsTab({ step }: { step: Step }): JSX.Element {
+  // Span kind drives the Input/Output framing; degrade to role when spanKind is
+  // absent (pre-v2 / benchmark) so a tool step still frames as Input/Output.
+  const isTool = step.spanKind === 'tool' || (step.spanKind == null && step.role === 'tool')
+  const hasContent = !!(step.text || step.reasoning || step.toolCalls?.length || step.observation)
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className={clsx('grid h-6 w-6 place-items-center rounded text-xs', spanKindClass(step.spanKind, step.role))}>
+          {spanKindGlyph(step.spanKind, step.role)}
+        </span>
+        <h3 className="text-sm font-semibold capitalize text-white">{step.spanKind ?? step.role}</h3>
+        <span className="text-xs text-zinc-500">step {step.index + 1}</span>
+      </div>
+
+      {step.reasoning && (
+        <Field label="Reasoning" muted>
+          <Markdown content={step.reasoning} className="opacity-90" />
+        </Field>
+      )}
+
+      {isTool ? (
+        <>
+          {step.toolCalls && step.toolCalls.length > 0 && (
+            <Field label="Input">
+              <div className="space-y-2">
+                {step.toolCalls.map((tc, i) => (
+                  <div key={i}>
+                    <div className="mb-1 flex items-center gap-2 text-xs uppercase tracking-wide text-zinc-500">
+                      <Pill className="bg-violet-500/15 font-mono text-violet-300 normal-case">{tc.name}</Pill>
+                    </div>
+                    <CodeBlock content={prettyJson(tc.args)} language="json" lineNumbers={false} />
+                  </div>
+                ))}
+              </div>
+            </Field>
+          )}
+          {step.observation && (
+            <Field label="Output" muted>
+              <SmartContent text={step.observation} mono />
+            </Field>
+          )}
+        </>
+      ) : (
+        <>
+          {step.text && (
+            <Field label="Output">
+              <SmartContent text={step.text} />
+            </Field>
+          )}
+          {step.toolCalls?.map((tc, i) => (
+            <div key={i}>
+              <div className="mb-1 flex items-center gap-2 text-xs uppercase tracking-wide text-zinc-500">
+                Tool call
+                <Pill className="bg-violet-500/15 font-mono text-violet-300 normal-case">{tc.name}</Pill>
+              </div>
+              <CodeBlock content={prettyJson(tc.args)} language="json" lineNumbers={false} />
+            </div>
+          ))}
+          {step.observation && (
+            <Field label="Observation" muted>
+              <SmartContent text={step.observation} mono />
+            </Field>
+          )}
+        </>
+      )}
+
+      {!hasContent && <p className="text-sm text-zinc-600">No content for this span.</p>}
+
+      <MetadataView metadata={step.metadata} />
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// MetadataView — collapsible YAML-ish key/value view of curated `step.metadata`.
+// Edge-case-hardened (AC): renders nothing for empty `{}` or non-object
+// metadata; nested objects recurse; null values show `—`; nothing throws.
+// ---------------------------------------------------------------------------
+
+export function MetadataView({ metadata }: { metadata: unknown }): JSX.Element | null {
+  // useState first so the hook count is stable across the early returns below.
+  const [open, setOpen] = useState(true)
+
+  // Non-object metadata (string / number / null / array) → skip the section.
+  if (typeof metadata !== 'object' || metadata === null || Array.isArray(metadata)) return null
+  const entries = Object.entries(metadata as Record<string, unknown>)
+  // Empty `{}` → omit the whole section.
+  if (entries.length === 0) return null
+
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="mb-1 flex w-full items-center gap-1.5 text-xs uppercase tracking-wide text-zinc-500 transition-colors hover:text-zinc-300"
+      >
+        {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+        Metadata
+        <span className="ml-1 normal-case text-zinc-600">({entries.length})</span>
+      </button>
+      {open && (
+        <div className="rounded-lg border border-ink-700 bg-ink-950 p-3 text-[12.5px] leading-relaxed">
+          <div className="space-y-0.5">
+            {entries.map(([k, v]) => (
+              <div key={k} className="flex gap-1.5">
+                <span className="shrink-0 font-mono text-zinc-500">{k}:</span>
+                <MetaValue v={v} />
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Recursive metadata value. Guards `typeof === 'object' && !== null` before
+ *  recursing; arrays JSON-stringify; null → `—`; primitives stringify. */
+function MetaValue({ v }: { v: unknown }): JSX.Element {
+  if (v === null) return <span className="text-zinc-600">—</span>
+  if (Array.isArray(v)) return <span className="break-all font-mono text-zinc-300">{JSON.stringify(v)}</span>
+  if (typeof v === 'object') {
+    const entries = Object.entries(v as Record<string, unknown>)
+    if (entries.length === 0) return <span className="font-mono text-zinc-600">{'{}'}</span>
+    return (
+      <div className="mt-0.5 min-w-0 space-y-0.5 border-l border-ink-700 pl-2.5">
+        {entries.map(([ck, cv]) => (
+          <div key={ck} className="flex gap-1.5">
+            <span className="shrink-0 font-mono text-zinc-500">{ck}:</span>
+            <MetaValue v={cv} />
+          </div>
+        ))}
+      </div>
+    )
+  }
+  return <span className="break-all font-mono text-zinc-300">{String(v)}</span>
+}
+
+// ---------------------------------------------------------------------------
+// Shared render helpers, mirroring StepPanel's Step-tab idiom (kept local so the
+// Inspector is standalone — TrajectoryViewer's copies aren't exported).
+// ---------------------------------------------------------------------------
+
+function Field({ label, children, muted }: { label: string; children: React.ReactNode; muted?: boolean }) {
+  return (
+    <div>
+      <div className="mb-1 text-xs uppercase tracking-wide text-zinc-500">{label}</div>
+      <div className={clsx('max-h-96 overflow-auto rounded-lg border border-ink-700 bg-ink-950 p-3', muted && 'text-zinc-400')}>
+        {children}
+      </div>
+    </div>
+  )
+}
+
+/** Render text as a colored ARC grid if it's a 2D number array, else pretty JSON
+ *  if it parses, else Markdown — the StepPanel SmartContent behavior. */
+function SmartContent({ text, mono }: { text: string; mono?: boolean }) {
+  const t = text.trim()
+  if (t.startsWith('{') || t.startsWith('[')) {
+    const grids = tryParseArcGrids(t)
+    if (grids) return <ArcGridView grids={grids} />
+  }
+  if (mono && (t.startsWith('{') || t.startsWith('['))) {
+    try {
+      return <CodeBlock content={JSON.stringify(JSON.parse(t), null, 2)} language="json" lineNumbers={false} />
+    } catch {
+      /* fall through to markdown */
+    }
+  }
+  const looksMarkdown = /(^|\n)\s*(#{1,6}\s|[-*+]\s|\d+[.)]\s|\|.*\||```)/.test(text) || /\*\*[^*]+\*\*/.test(text)
+  if (mono && !looksMarkdown) {
+    return (
+      <pre className="overflow-auto whitespace-pre-wrap text-[12.5px] leading-relaxed text-zinc-300">{text}</pre>
+    )
+  }
+  return <Markdown content={text} />
+}
+
+function prettyJson(s?: string): string {
+  if (!s) return ''
+  try {
+    return JSON.stringify(JSON.parse(s), null, 2)
+  } catch {
+    return s
+  }
+}
+
+/** Time-of-day label from an ISO timestamp; raw string when unparseable; null
+ *  when absent (so the header chip is omitted). */
+function fmtClockTime(ts: string | null | undefined): string | null {
+  if (!ts) return null
+  const ms = Date.parse(ts)
+  if (Number.isNaN(ms)) return ts
+  return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+}
+
+export default Inspector
