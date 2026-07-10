@@ -512,10 +512,17 @@ const SYNC_DISABLED_COPY: Record<'pending' | 'missing', string> = {
     'Trajectory artifact missing — annotations stay local until it re-syncs',
 }
 
-/** Signature over the doc's mutable fields — changes when a label/tag is edited,
- *  so a stale confirm/result state re-arms for an LWW re-sync. */
-function docSignature(doc: AnnotationDoc): string {
-  return JSON.stringify({ s: doc.stepLabels, r: doc.runLabels, t: doc.tags })
+/** Signature over the HUMAN-AUTHORED content only (decisions/notes/tags + anchors)
+ *  — deliberately NOT author/createdAt/updatedAt/version, which the server stamps.
+ *  The debounced save (600ms) re-stamps the doc with fresh timestamps; keying the
+ *  re-arm on the full doc would treat that spurious re-stamp as an edit and yank an
+ *  open confirm dialog to idle mid-flow. Content-only means only a real edit re-arms. */
+function contentSignature(doc: AnnotationDoc): string {
+  return JSON.stringify({
+    s: doc.stepLabels.map((l) => [l.anchor.trajId, l.anchor.stepId, l.decision, l.note ?? '']),
+    r: doc.runLabels.map((l) => [l.decision, l.note ?? '']),
+    t: doc.tags,
+  })
 }
 
 type SyncPhase = 'idle' | 'confirming' | 'syncing' | 'done'
@@ -526,14 +533,15 @@ function SyncAnnotations({ run, doc }: { run: Run; doc: AnnotationDoc }): JSX.El
   const [counts, setCounts] = useState<ScanCounts | null>(null)
   const [result, setResult] = useState<AnnotationsSyncResult | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const sig = docSignature(doc)
+  const sig = contentSignature(doc)
 
-  // Re-arm on any edit: an LWW re-sync is expected once the doc changes, so a
-  // prior confirm/result state must not linger.
+  // Re-arm after a real content edit (an LWW re-sync is then expected), but never
+  // interrupt an open confirm or an in-flight sync — only a completed result
+  // returns to idle. Content-only `sig` already ignores the debounced save's
+  // timestamp re-stamp; this guard additionally protects the rare case of editing
+  // while the confirm dialog is open.
   useEffect(() => {
-    setPhase('idle')
-    setCounts(null)
-    setResult(null)
+    setPhase((p) => (p === 'done' ? 'idle' : p))
     setError(null)
   }, [sig])
 
