@@ -13,7 +13,7 @@ import AgentGraphPanel from '../components/AgentGraphPanel'
 import { sessionRuns } from '../lib/sessions'
 import { stepTitle } from '../lib/spantree'
 import CodeBlock from '../components/CodeBlock'
-import { ArcGridView, tryParseArcGrids } from '../components/ArcGrid'
+import { Field, SmartContent, prettyJson } from '../components/stepRender'
 import AftPanel from '../components/AftPanel'
 import type { AftReport } from '../lib/aft'
 import { FORMAT_LABELS, ROLE_STYLES, fmtDuration, fmtReward, fmtTokens, prettyModel } from '../lib/format'
@@ -766,55 +766,4 @@ function StepPanel({ step }: { step: Step }) {
       )}
     </div>
   )
-}
-
-function Field({ label, children, muted }: { label: string; children: React.ReactNode; muted?: boolean }) {
-  return (
-    <div>
-      <div className="mb-1 text-xs uppercase tracking-wide text-zinc-500">{label}</div>
-      <div className={clsx(
-        'max-h-96 overflow-auto rounded-lg border border-ink-700 bg-ink-950 p-3',
-        muted && 'text-zinc-400',
-      )}>
-        {children}
-      </div>
-    </div>
-  )
-}
-
-/** Render text as a colored ARC grid if it's a 2D number array, else pretty
- *  JSON if it parses, else Markdown. */
-function SmartContent({ text, mono }: { text: string; mono?: boolean }) {
-  const t = text.trim()
-  if (t.startsWith('{') || t.startsWith('[')) {
-    const grids = tryParseArcGrids(t)
-    if (grids) return <ArcGridView grids={grids} />
-  }
-  if (mono && (t.startsWith('{') || t.startsWith('['))) {
-    try {
-      return <CodeBlock content={JSON.stringify(JSON.parse(t), null, 2)} language="json" lineNumbers={false} />
-    } catch {
-      /* fall through to markdown */
-    }
-  }
-  // Tool observations are often plain logs, not markdown — keep them monospace
-  // unless they clearly contain markdown structure.
-  const looksMarkdown = /(^|\n)\s*(#{1,6}\s|[-*+]\s|\d+[.)]\s|\|.*\||```)/.test(text) || /\*\*[^*]+\*\*/.test(text)
-  if (mono && !looksMarkdown) {
-    return (
-      <pre className="overflow-auto whitespace-pre-wrap text-[12.5px] leading-relaxed text-zinc-300">
-        {text}
-      </pre>
-    )
-  }
-  return <Markdown content={text} />
-}
-
-function prettyJson(s?: string): string {
-  if (!s) return ''
-  try {
-    return JSON.stringify(JSON.parse(s), null, 2)
-  } catch {
-    return s
-  }
 }
