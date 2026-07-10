@@ -8,6 +8,7 @@ import { Pill } from './ui'
 import { SUBAGENT_PREFIX } from './SessionTranscript'
 import { deriveDurations, spanKindClass, spanKindGlyph } from '../lib/spantree'
 import { fmtCost, fmtSpanDuration, fmtTokens, prettyModel } from '../lib/format'
+import { anchorFor, type AnnotationDoc, type StepAnchor, type StepLabel } from '../lib/annotations'
 import type { Run, Step } from '../lib/types'
 
 // ---------------------------------------------------------------------------
@@ -22,8 +23,21 @@ import type { Run, Step } from '../lib/types'
 // wires it into TrajectoryViewer's per-run-type rail.
 // ---------------------------------------------------------------------------
 
-/** Tab enum — extensible; plan 05 adds a persisted `'feedback'` tab. */
-export type InspectorTab = 'messages' | 'details'
+/** Tab enum — plan 05 adds the persisted `'feedback'` tab (session runs only). */
+export type InspectorTab = 'messages' | 'details' | 'feedback'
+
+/** Annotation surface passed in for session runs. When present, the Feedback tab
+ *  and the header tags row render; the component owns no persistence — the pure
+ *  doc ops + debounced save live in the caller (imperative shell). */
+export interface InspectorAnnotations {
+  doc: AnnotationDoc
+  /** Upsert the label at a step anchor (decision-defaulting handled by the caller's pure core). */
+  onUpsertLabel: (anchor: StepAnchor, patch: Partial<StepLabel>) => void
+  /** Replace the run-level tag set. */
+  onSetTags: (tags: string[]) => void
+  /** Jump the viewer to a step by ARRAY POSITION (from the labels list). */
+  onJumpToStep: (position: number) => void
+}
 
 interface InspectorProps {
   /** Full loaded steps — needed to find the selected span's immediate children. */
@@ -32,6 +46,9 @@ interface InspectorProps {
   activeStep: number
   /** For run-level cost/tokens in the header. */
   run: Run
+  /** Annotation persistence surface — present only for session runs. Absent →
+   *  the Inspector is Messages/Details only (degradation for non-session use). */
+  annotations?: InspectorAnnotations
 }
 
 /** Chat-bubble styling per role. Extends SessionTranscript's ROLE_AVATAR so ALL
@@ -45,8 +62,11 @@ const ROLE_AVATAR: Record<string, { icon: string; name: string; cls: string; bub
   tool: { icon: '🛠', name: 'Tool result', cls: 'bg-emerald-500/15 ring-emerald-500/30', bubble: 'rounded-tl-sm bg-emerald-500/10 text-zinc-100', side: 'left' },
 }
 
-export function Inspector({ steps, activeStep, run }: InspectorProps): JSX.Element {
+export function Inspector({ steps, activeStep, run, annotations }: InspectorProps): JSX.Element {
   const [tab, setTab] = useState<InspectorTab>('messages')
+  const tabs: InspectorTab[] = annotations
+    ? ['messages', 'details', 'feedback']
+    : ['messages', 'details']
   // Position-aligned durations (approximate — see deriveDurations); indexed by
   // ARRAY POSITION, matching `activeStep`.
   const durations = useMemo(() => deriveDurations(steps), [steps])
@@ -109,12 +129,13 @@ export function Inspector({ steps, activeStep, run }: InspectorProps): JSX.Eleme
             </HeaderChip>
           )}
         </div>
-        {/* plan-05: a tags row goes here (not built in plan 04). */}
+        {/* plan-05 tags row (session runs only) — run-level tags, persisted with the doc. */}
+        {annotations && <TagsRow tags={annotations.doc.tags} onSetTags={annotations.onSetTags} />}
       </div>
 
       {/* Tab switcher. */}
       <div className="flex border-b border-ink-700">
-        {(['messages', 'details'] as const).map((t) => (
+        {tabs.map((t) => (
           <button
             key={t}
             type="button"
@@ -130,10 +151,12 @@ export function Inspector({ steps, activeStep, run }: InspectorProps): JSX.Eleme
       </div>
 
       <div className="flex-1 overflow-y-auto p-4">
-        {tab === 'messages' ? (
-          <MessagesTab steps={steps} pos={pos} />
-        ) : (
+        {tab === 'feedback' && annotations ? (
+          <FeedbackTab steps={steps} pos={pos} annotations={annotations} />
+        ) : tab === 'details' ? (
           <DetailsTab step={step} />
+        ) : (
+          <MessagesTab steps={steps} pos={pos} />
         )}
       </div>
     </div>
@@ -498,6 +521,161 @@ function fmtClockTime(ts: string | null | undefined): string | null {
   const ms = Date.parse(ts)
   if (Number.isNaN(ms)) return ts
   return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+}
+
+// ---------------------------------------------------------------------------
+// Feedback tab — persisted human-review labels for session runs. Editing keys on
+// the stable anchor (trajId, stepId) via annotations.onUpsertLabel; the pure doc
+// core stamps a default decision and preserves author/createdAt (G2/G3). Null-
+// stepId spans (subagent boundary markers) are not labelable (DEC-028).
+// ---------------------------------------------------------------------------
+
+const DECISIONS = ['correct', 'incorrect', 'unsure'] as const
+
+const DECISION_STYLES: Record<StepLabel['decision'], string> = {
+  correct: 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30',
+  incorrect: 'bg-rose-500/15 text-rose-300 ring-1 ring-rose-500/30',
+  unsure: 'bg-amber-500/15 text-amber-300 ring-1 ring-amber-500/30',
+}
+
+function sameAnchor(a: StepAnchor, b: StepAnchor): boolean {
+  return a.trajId === b.trajId && a.stepId === b.stepId
+}
+
+function FeedbackTab({
+  steps,
+  pos,
+  annotations,
+}: {
+  steps: Step[]
+  pos: number
+  annotations: InspectorAnnotations
+}): JSX.Element {
+  const step = steps[pos]
+  const labelable = step.stepId != null // DEC-028 — never label null-stepId markers
+  const anchor = anchorFor(step)
+  const cur = annotations.doc.stepLabels.find((l) => sameAnchor(l.anchor, anchor))
+
+  return (
+    <div className="space-y-4">
+      <div>
+        <div className="mb-1 text-xs uppercase tracking-wide text-zinc-500">Label step #{step.index + 1}</div>
+        {labelable ? (
+          <>
+            <div className="grid grid-cols-3 gap-2">
+              {DECISIONS.map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => annotations.onUpsertLabel(anchor, { decision: d })}
+                  className={clsx(
+                    'rounded-lg px-2 py-2 text-xs font-medium capitalize ring-1 transition-colors',
+                    cur?.decision === d ? DECISION_STYLES[d] : 'text-zinc-400 ring-ink-700 hover:bg-ink-800',
+                  )}
+                >
+                  {d}
+                </button>
+              ))}
+            </div>
+            {/* Remount per anchor (key) so the note draft never bleeds across steps. */}
+            <NoteEditor
+              key={`${anchor.trajId}:${anchor.stepId}`}
+              initial={cur?.note ?? ''}
+              onSave={(note) => annotations.onUpsertLabel(anchor, { note })}
+            />
+          </>
+        ) : (
+          <p className="text-sm text-zinc-600">This span isn’t labelable (no stable step id).</p>
+        )}
+      </div>
+
+      <div>
+        <div className="mb-2 text-xs uppercase tracking-wide text-zinc-500">
+          Labels ({annotations.doc.stepLabels.length})
+        </div>
+        <div className="space-y-2">
+          {annotations.doc.stepLabels.length === 0 && <p className="text-sm text-zinc-600">No labels yet.</p>}
+          {annotations.doc.stepLabels.map((l, i) => {
+            const p = steps.findIndex((s) => sameAnchor(anchorFor(s), l.anchor))
+            return (
+              <button
+                key={i}
+                type="button"
+                onClick={() => { if (p >= 0) annotations.onJumpToStep(p) }}
+                className="block w-full rounded-lg border border-ink-700 p-2 text-left hover:bg-ink-800/40"
+              >
+                <div className="flex items-center gap-2">
+                  <span className={clsx('chip capitalize', DECISION_STYLES[l.decision])}>{l.decision}</span>
+                  <span className="text-xs text-zinc-500">{p >= 0 ? `step ${steps[p].index + 1}` : 'step —'}</span>
+                </div>
+                {l.note && <p className="mt-1 text-xs text-zinc-400">{l.note}</p>}
+              </button>
+            )
+          })}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** Note draft, local to the editor; remounted per anchor by the caller's `key` so
+ *  a draft can't carry across steps. Save flushes through onUpsertLabel (which
+ *  stamps a default decision when the label is new). */
+function NoteEditor({ initial, onSave }: { initial: string; onSave: (note: string) => void }): JSX.Element {
+  const [draft, setDraft] = useState(initial)
+  return (
+    <div className="mt-3">
+      <div className="mb-1 text-xs uppercase tracking-wide text-zinc-500">Note</div>
+      <textarea
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        rows={3}
+        placeholder="Why is this step right/wrong?"
+        className="w-full resize-none rounded-lg border border-ink-700 bg-ink-950 p-2 text-sm text-zinc-200 outline-none focus:border-accent"
+      />
+      <button type="button" className="btn-primary mt-2 w-full justify-center" onClick={() => onSave(draft)}>
+        Save note
+      </button>
+    </div>
+  )
+}
+
+/** Run-level tags row in the Inspector header (session runs only). Add via Enter,
+ *  remove via the chip ×; de-duplicated; persisted with the annotation doc. */
+function TagsRow({ tags, onSetTags }: { tags: string[]; onSetTags: (tags: string[]) => void }): JSX.Element {
+  const [draft, setDraft] = useState('')
+  const add = () => {
+    const t = draft.trim()
+    if (t && !tags.includes(t)) onSetTags([...tags, t])
+    setDraft('')
+  }
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+      {tags.map((t) => (
+        <span
+          key={t}
+          className="inline-flex items-center gap-1 rounded-md bg-ink-800 px-2 py-0.5 text-[11px] text-zinc-300"
+        >
+          {t}
+          <button
+            type="button"
+            onClick={() => onSetTags(tags.filter((x) => x !== t))}
+            className="text-zinc-500 transition-colors hover:text-zinc-200"
+            title="Remove tag"
+          >
+            ×
+          </button>
+        </span>
+      ))}
+      <input
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); add() } }}
+        placeholder="add tag…"
+        className="w-24 rounded-md border border-ink-700 bg-ink-950 px-2 py-0.5 text-[11px] text-zinc-200 outline-none placeholder:text-zinc-600 focus:border-accent"
+      />
+    </div>
+  )
 }
 
 export default Inspector

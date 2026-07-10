@@ -16,6 +16,15 @@ import AftPanel from '../components/AftPanel'
 import type { AftReport } from '../lib/aft'
 import { FORMAT_LABELS, ROLE_STYLES, fmtDuration, fmtReward, fmtTokens, prettyModel } from '../lib/format'
 import { useDatasetStore, useLookups, useRunSteps } from '../lib/dataset'
+import {
+  anchorFor,
+  loadAnnotations,
+  saveAnnotations,
+  upsertStepLabel,
+  type AnnotationDoc,
+  type StepAnchor,
+  type StepLabel,
+} from '../lib/annotations'
 import type { HumanLabel, LabelDecision, Mutation, Run, Step } from '../lib/types'
 
 const MUT_STYLES: Record<Mutation['kind'], string> = {
@@ -180,6 +189,49 @@ export default function TrajectoryViewer() {
   const stepLabel = useMemo(() => labels.find((l) => l.stepIndex === activeStep), [labels, activeStep])
   const stepCount = loadedSteps.length
 
+  // --- session-run annotations (backend-persisted; DEC-025/027) -------------
+  // Backed by plan 03's /api/sessions/<id>/annotations. The pure doc ops live in
+  // annotations.ts (functional core); this component is the imperative shell —
+  // it loads on run open, debounces saves, and binds every save to the session
+  // id captured at edit time so a queued write for run A never lands on run B.
+  const [doc, setDoc] = useState<AnnotationDoc | null>(null)
+  const saveTimer = useRef<number | null>(null)
+  const pendingFlush = useRef<(() => void) | null>(null)
+  const isSessionRun = runForSteps?.sessionId != null
+
+  const scheduleSave = useCallback((sid: string, nextDoc: AnnotationDoc) => {
+    if (saveTimer.current != null) clearTimeout(saveTimer.current)
+    const flush = () => {
+      saveTimer.current = null
+      pendingFlush.current = null
+      // `sid`/`nextDoc` are bound here at edit time — the debounced write targets
+      // the run being edited even if it fires after a run switch (bleed fix).
+      saveAnnotations(sid, nextDoc)
+        .then((stored) => setDoc((cur) => (cur && cur.sessionId === sid ? stored : cur)))
+        .catch(() => {
+          /* transient backend failure — keep local edits, don't clobber the UI */
+        })
+    }
+    pendingFlush.current = flush
+    saveTimer.current = window.setTimeout(flush, 600)
+  }, [])
+
+  // Load a session run's annotations on open; reset immediately on run change so
+  // the previous run's labels never bleed into a new run. On switch, flush any
+  // pending debounced save first (bound to the OLD session id).
+  useEffect(() => {
+    setDoc(null)
+    let cancelled = false
+    if (runId && isSessionRun) {
+      loadAnnotations(runId).then((d) => { if (!cancelled) setDoc(d) })
+    }
+    return () => {
+      cancelled = true
+      if (saveTimer.current != null) { clearTimeout(saveTimer.current); saveTimer.current = null }
+      if (pendingFlush.current) { pendingFlush.current(); pendingFlush.current = null }
+    }
+  }, [runId, isSessionRun])
+
   // Reset to the start when a different trajectory opens.
   useEffect(() => {
     setActiveStep(0)
@@ -260,13 +312,15 @@ export default function TrajectoryViewer() {
 
   const step = erun.steps[Math.min(activeStep, erun.steps.length - 1)]
 
-  // Right-rail matrix by run type: session runs get the Opik Inspector
-  // (Messages/Details) + the preserved Label/Note tab; benchmark/non-session
-  // runs keep the legacy Step/Reward/Changes/AFT rail. DEC-009 (AFT hidden for
-  // sessions) is preserved by omitting AFT from the session tab set.
+  // Right-rail matrix by run type: session runs get the Opik Inspector alone —
+  // the persisted Feedback tab lives INSIDE it (plan 05), replacing plan 04's
+  // transitional Label/Note tab so there is exactly one feedback surface.
+  // Benchmark/non-session runs keep the legacy Step/Reward/Changes/AFT/Label rail
+  // untouched. DEC-009 (AFT hidden for sessions) holds — AFT stays out of the
+  // session tab set.
   const isSession = run.sessionId != null
   const railTabs: [typeof panel, string][] = isSession
-    ? [['inspector', 'Inspector'], ['labels', 'Label/Note']]
+    ? [['inspector', 'Inspector']]
     : [
         ['step', 'Step'],
         ['analysis', 'Reward & Verifier log'],
@@ -277,6 +331,31 @@ export default function TrajectoryViewer() {
   // `panel` persists across runs; fall back to the first valid tab when the
   // sticky selection isn't offered for this run type (e.g. 'aft' → session run).
   const activePanel = railTabs.some(([p]) => p === panel) ? panel : railTabs[0][0]
+
+  // Session-run annotation edits: update the doc optimistically + debounce-save,
+  // binding to the doc's own sessionId (bleed-safe). The pure core defaults the
+  // decision and preserves author/createdAt (G2/G3).
+  function applyLabel(anchor: StepAnchor, patch: Partial<StepLabel>) {
+    if (!doc) return
+    const next = upsertStepLabel(doc, anchor, patch)
+    setDoc(next)
+    scheduleSave(doc.sessionId, next)
+  }
+  function applySetTags(tags: string[]) {
+    if (!doc) return
+    const next = { ...doc, tags }
+    setDoc(next)
+    scheduleSave(doc.sessionId, next)
+  }
+  // Span-tree label dot: session runs key by the stable anchor (trajId, stepId);
+  // the legacy rail keys by flat step.index (unchanged, ephemeral).
+  const labelDot = (s: Step): LabelDecision | undefined => {
+    if (isSession) {
+      const a = anchorFor(s)
+      return doc?.stepLabels.find((l) => l.anchor.trajId === a.trajId && l.anchor.stepId === a.stepId)?.decision
+    }
+    return labels.find((l) => l.stepIndex === s.index)?.decision
+  }
 
   function upsertLabel(patch: Partial<HumanLabel>) {
     setLabels((prev) => {
@@ -375,7 +454,7 @@ export default function TrajectoryViewer() {
               activeStep={activeStep}
               onSelect={(pos) => { setPlaying(false); setActiveStep(pos) }}
               aftSteps={aftSteps}
-              labels={labels}
+              labelDot={labelDot}
             />
           </div>
         </div>
@@ -412,7 +491,17 @@ export default function TrajectoryViewer() {
           {/* Inspector fills its pane (own header/tabs/scroll); other panels keep the padded scroll box. */}
           <div data-tour="rail-content" className={activePanel === 'inspector' ? 'min-h-0 flex-1' : 'flex-1 overflow-y-auto p-4'}>
             {activePanel === 'inspector' ? (
-              <Inspector steps={erun.steps} activeStep={activeStep} run={erun} />
+              <Inspector
+                steps={erun.steps}
+                activeStep={activeStep}
+                run={erun}
+                annotations={{
+                  doc: doc ?? { version: 1, sessionId: run.id, stepLabels: [], runLabels: [], tags: [] },
+                  onUpsertLabel: applyLabel,
+                  onSetTags: applySetTags,
+                  onJumpToStep: (pos) => { setPlaying(false); setActiveStep(pos) },
+                }}
+              />
             ) : activePanel === 'step' ? (
               <StepPanel step={step} />
             ) : activePanel === 'analysis' ? (
