@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import {
@@ -55,6 +55,13 @@ export default function SpanTree({
 }: SpanTreeProps): JSX.Element {
   const [query, setQuery] = useState('')
   const [collapsed, setCollapsed] = useState<Set<number>>(() => new Set())
+  // Bring the active row into view when `activeStep` changes (e.g. Transport
+  // playback advances it). No-ops when the active row is collapsed / filtered
+  // out of the visible tree (ref is then null).
+  const activeRowRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    activeRowRef.current?.scrollIntoView({ block: 'nearest' })
+  }, [activeStep])
 
   const tree = useMemo(() => buildSpanTree(steps), [steps])
   const visible = useMemo(() => filterSpanTree(tree, query), [tree, query])
@@ -101,7 +108,11 @@ export default function SpanTree({
 
     return (
       <li key={pos}>
-        <div className="flex items-stretch" style={{ paddingLeft: depth * 14 }}>
+        <div
+          ref={pos === activeStep ? activeRowRef : undefined}
+          className="flex items-stretch"
+          style={{ paddingLeft: depth * 14 }}
+        >
           {hasChildren ? (
             <button
               type="button"

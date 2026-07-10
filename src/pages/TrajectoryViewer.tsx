@@ -7,6 +7,8 @@ import { Loading, Pill, StatCell, StatusBadge } from '../components/ui'
 import GradePanel from '../components/GradePanel'
 import Markdown from '../components/Markdown'
 import EnvironmentStage from '../components/EnvironmentStage'
+import SpanTree from '../components/SpanTree'
+import { stepTitle } from '../lib/spantree'
 import CodeBlock from '../components/CodeBlock'
 import { ArcGridView, tryParseArcGrids } from '../components/ArcGrid'
 import AftPanel from '../components/AftPanel'
@@ -135,14 +137,6 @@ const DECISION_STYLES: Record<LabelDecision, string> = {
   unsure: 'bg-amber-500/15 text-amber-300 ring-1 ring-amber-500/30',
 }
 
-function stepTitle(s: Step): string {
-  if (s.toolCalls?.length) return s.toolCalls.map((t) => t.name).join(', ')
-  if (s.role === 'tool') return `${s.toolName ?? 'tool'} result`
-  if (s.text) return s.text.replace(/\s+/g, ' ').slice(0, 60)
-  if (s.observation) return 'observation'
-  return s.role
-}
-
 export default function TrajectoryViewer() {
   const { taskId, runId } = useParams()
   const { data, error } = useDatasetStore()
@@ -171,6 +165,9 @@ export default function TrajectoryViewer() {
   const [noteDraft, setNoteDraft] = useState('')
   const [playing, setPlaying] = useState(false)
   const [speed, setSpeed] = useState(1) // steps per second
+  // The film Transport is now a mode (default off → tree-primary). When on, the
+  // playback bar renders above the panes; the span tree stays the navigator.
+  const [transportMode, setTransportMode] = useState(false)
   const timelineRef = useRef<ImperativePanelHandle>(null)
   const [timelineCollapsed, setTimelineCollapsed] = useState(false)
   const toggleTimeline = () => {
@@ -292,29 +289,35 @@ export default function TrajectoryViewer() {
         }
       />
 
-      {/* Film transport */}
-      <Transport
-        active={activeStep}
-        count={erun.steps.length}
-        playing={playing}
-        speed={speed}
-        title={stepTitle(step)}
-        role={step.role}
-        elapsedSec={step.tSec ?? null}
-        totalSec={run.durationSec}
-        onPlay={() => {
-          if (activeStep >= erun.steps.length - 1) setActiveStep(0)
-          setPlaying((p) => !p)
-        }}
-        onPrev={() => { setPlaying(false); setActiveStep((s) => Math.max(0, s - 1)) }}
-        onNext={() => { setPlaying(false); setActiveStep((s) => Math.min(erun.steps.length - 1, s + 1)) }}
-        onSeek={(i) => { setPlaying(false); setActiveStep(i) }}
-        onSpeed={setSpeed}
-        stepsCollapsed={timelineCollapsed}
-        onToggleSteps={toggleTimeline}
-      />
+      {/* Film transport — now a toggle-able mode (default off, tree-primary). */}
+      {transportMode && (
+        <Transport
+          active={activeStep}
+          count={erun.steps.length}
+          playing={playing}
+          speed={speed}
+          title={stepTitle(step)}
+          role={step.role}
+          elapsedSec={step.tSec ?? null}
+          totalSec={run.durationSec}
+          onPlay={() => {
+            if (activeStep >= erun.steps.length - 1) setActiveStep(0)
+            setPlaying((p) => !p)
+          }}
+          onPrev={() => { setPlaying(false); setActiveStep((s) => Math.max(0, s - 1)) }}
+          onNext={() => { setPlaying(false); setActiveStep((s) => Math.min(erun.steps.length - 1, s + 1)) }}
+          onSeek={(i) => { setPlaying(false); setActiveStep(i) }}
+          onSpeed={setSpeed}
+          stepsCollapsed={timelineCollapsed}
+          onToggleSteps={toggleTimeline}
+        />
+      )}
 
-      <PanelGroup direction="horizontal" className="h-[calc(100%-89px-57px)]" autoSaveId="traj-cols">
+      <PanelGroup
+        direction="horizontal"
+        className={transportMode ? 'h-[calc(100%-89px-57px)]' : 'h-[calc(100%-89px)]'}
+        autoSaveId="traj-cols"
+      >
         <Panel
           ref={timelineRef}
           collapsible
@@ -324,55 +327,35 @@ export default function TrajectoryViewer() {
           onCollapse={() => setTimelineCollapsed(true)}
           onExpand={() => setTimelineCollapsed(false)}
         >
-        {/* Step timeline */}
-        <div data-tour="timeline" className="h-full overflow-y-auto p-3">
-          <div className="mb-2 px-1 text-xs uppercase tracking-wide text-zinc-500">
-            {erun.steps.length} steps
+        {/* Span tree — the primary step navigator (replaces the flat timeline).
+            Tree-row selection and Transport playback share `activeStep` (an ARRAY
+            POSITION, per the payload-v2 invariant): SpanTree.onSelect gives a
+            position, wired straight to setActiveStep; playback advancing it both
+            highlights and scrolls the active row (scroll lives in SpanTree). */}
+        <div data-tour="timeline" className="flex h-full flex-col">
+          <div className="flex shrink-0 items-center gap-2 border-b border-ink-700 px-2 py-1.5">
+            <span className="text-xs uppercase tracking-wide text-zinc-500">{erun.steps.length} steps</span>
+            <button
+              data-tour="transport-toggle"
+              onClick={() => setTransportMode((m) => !m)}
+              title={transportMode ? 'Hide film transport' : 'Show film transport — play the run like a film'}
+              className={clsx(
+                'ml-auto flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium transition-colors',
+                transportMode ? 'bg-accent text-white' : 'text-zinc-400 hover:text-zinc-200',
+              )}
+            >
+              ▶ <span>Transport</span>
+            </button>
           </div>
-          <ol className="space-y-1">
-            {erun.steps.map((s) => {
-              const lbl = labels.find((l) => l.stepIndex === s.index)
-              return (
-                <li key={s.index}>
-                  <button
-                    onClick={() => { setPlaying(false); setActiveStep(s.index) }}
-                    className={clsx(
-                      'flex w-full items-start gap-2 rounded-lg px-2 py-2 text-left text-sm transition-colors',
-                      s.index === activeStep ? 'bg-ink-800 ring-1 ring-accent/40' : 'hover:bg-ink-800/50',
-                    )}
-                  >
-                    <span className={clsx('mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded text-[11px]', ROLE_STYLES[s.role] ?? 'bg-ink-700')}>
-                      {ROLE_GLYPH[s.role] ?? '•'}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="flex items-center gap-1.5">
-                        <span className="text-xs text-zinc-500">#{s.index + 1}</span>
-                        {s.edits?.length ? (
-                          <span className="chip bg-emerald-500/15 text-emerald-300" title="environment change">▦</span>
-                        ) : s.toolCalls?.length ? (
-                          <span className="chip bg-violet-500/15 text-violet-300">tool</span>
-                        ) : null}
-                        {s.mutations?.length ? (
-                          <span className="chip bg-accent/15 text-accent" title="artifact change">±{s.mutations.length}</span>
-                        ) : null}
-                        {aftSteps.has(s.index) ? (
-                          <span className="chip bg-rose-500/20 text-rose-300" title="AFT-flagged failure step">AFT</span>
-                        ) : null}
-                        {lbl && (
-                          <span className={clsx('h-2 w-2 rounded-full', {
-                            'bg-emerald-400': lbl.decision === 'correct',
-                            'bg-rose-400': lbl.decision === 'incorrect',
-                            'bg-amber-400': lbl.decision === 'unsure',
-                          })} />
-                        )}
-                      </span>
-                      <span className="block truncate text-zinc-200">{stepTitle(s)}</span>
-                    </span>
-                  </button>
-                </li>
-              )
-            })}
-          </ol>
+          <div className="min-h-0 flex-1">
+            <SpanTree
+              steps={erun.steps}
+              activeStep={activeStep}
+              onSelect={(pos) => { setPlaying(false); setActiveStep(pos) }}
+              aftSteps={aftSteps}
+              labels={labels}
+            />
+          </div>
         </div>
         </Panel>
         <PanelResizeHandle className="w-1 bg-ink-700 transition-colors hover:bg-accent/50" />
