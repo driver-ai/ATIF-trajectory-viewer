@@ -35,4 +35,23 @@ describe('egress governance', () => {
     // and only module allowed to call it.
     expect(referencing).toEqual(['components/GateModal.tsx', 'lib/api.ts'])
   })
+
+  it('annotations_egress_referenced_by_exactly_one_module', () => {
+    const sources = walk(SRC_DIR).filter(
+      (f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f),
+    )
+    expect(sources.length).toBeGreaterThan(0)
+
+    const referencing = sources
+      .filter((f) =>
+        /\b(fetchAnnotations|postAnnotations)\b/.test(fs.readFileSync(f, 'utf8')),
+      )
+      .map((f) => path.relative(SRC_DIR, f))
+      .sort()
+
+    // annotations.ts defines both egress primitives; its public dispatchers
+    // (loadAnnotations/saveAnnotations) are the only surface consumers touch, so
+    // no other module may reference the raw fetch/post primitives.
+    expect(referencing).toEqual(['lib/annotations.ts'])
+  })
 })

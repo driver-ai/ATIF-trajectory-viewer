@@ -11,7 +11,7 @@ import {
 } from '../lib/spantree'
 import { fmtSpanDuration, fmtTokens, prettyModel } from '../lib/format'
 import { SUBAGENT_PREFIX } from './SessionTranscript'
-import type { HumanLabel, LabelDecision, Step } from '../lib/types'
+import type { LabelDecision, Step } from '../lib/types'
 
 // ---------------------------------------------------------------------------
 // Recursive span-tree pane for the run inspector. Renders the v2 hierarchy as
@@ -43,7 +43,10 @@ interface SpanTreeProps {
   /** Optional overlays carried over from the flat timeline (wired in Task 5/7);
    *  when absent, the AFT chip / label-dot simply don't render. */
   aftSteps?: Set<number>
-  labels?: HumanLabel[]
+  /** Per-step label-dot lookup. The caller keys it however it stores labels —
+   *  session runs by the stable anchor `(trajId, stepId)`, the legacy rail by
+   *  flat `step.index` — so this component stays presentational and agnostic. */
+  labelDot?: (step: Step) => LabelDecision | undefined
 }
 
 export default function SpanTree({
@@ -51,7 +54,7 @@ export default function SpanTree({
   activeStep,
   onSelect,
   aftSteps,
-  labels,
+  labelDot,
 }: SpanTreeProps): JSX.Element {
   const [query, setQuery] = useState('')
   const [collapsed, setCollapsed] = useState<Set<number>>(() => new Set())
@@ -102,7 +105,7 @@ export default function SpanTree({
       )
     }
 
-    const lbl = labels?.find((l) => l.stepIndex === step.index)
+    const dec = labelDot?.(step)
     const tok = (step.tokens?.prompt ?? 0) + (step.tokens?.completion ?? 0)
     const cached = step.tokens?.cached
 
@@ -174,7 +177,7 @@ export default function SpanTree({
                 >
                   {fmtSpanDuration(node.durationSec)}
                 </span>
-                {lbl ? <span className={clsx('h-2 w-2 rounded-full', LABEL_DOT[lbl.decision])} /> : null}
+                {dec ? <span className={clsx('h-2 w-2 rounded-full', LABEL_DOT[dec])} /> : null}
               </span>
               <span className="block truncate text-zinc-200">{stepTitle(step)}</span>
             </span>

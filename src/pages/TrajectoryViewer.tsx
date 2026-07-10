@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import { Panel, PanelGroup, PanelResizeHandle, type ImperativePanelHandle } from 'react-resizable-panels'
-import { Link, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { PageHeader } from '../components/Layout'
 import { Loading, Pill, StatCell, StatusBadge } from '../components/ui'
 import GradePanel from '../components/GradePanel'
@@ -9,13 +9,25 @@ import Markdown from '../components/Markdown'
 import EnvironmentStage from '../components/EnvironmentStage'
 import SpanTree from '../components/SpanTree'
 import Inspector from '../components/Inspector'
+import AgentGraphPanel from '../components/AgentGraphPanel'
+import { sessionRuns } from '../lib/sessions'
 import { stepTitle } from '../lib/spantree'
 import CodeBlock from '../components/CodeBlock'
-import { ArcGridView, tryParseArcGrids } from '../components/ArcGrid'
+import { Field, SmartContent, prettyJson } from '../components/stepRender'
 import AftPanel from '../components/AftPanel'
 import type { AftReport } from '../lib/aft'
 import { FORMAT_LABELS, ROLE_STYLES, fmtDuration, fmtReward, fmtTokens, prettyModel } from '../lib/format'
 import { useDatasetStore, useLookups, useRunSteps } from '../lib/dataset'
+import {
+  anchorFor,
+  emptyDoc,
+  loadAnnotations,
+  saveAnnotations,
+  upsertStepLabel,
+  type AnnotationDoc,
+  type StepAnchor,
+  type StepLabel,
+} from '../lib/annotations'
 import type { HumanLabel, LabelDecision, Mutation, Run, Step } from '../lib/types'
 
 const MUT_STYLES: Record<Mutation['kind'], string> = {
@@ -180,11 +192,77 @@ export default function TrajectoryViewer() {
   const stepLabel = useMemo(() => labels.find((l) => l.stepIndex === activeStep), [labels, activeStep])
   const stepCount = loadedSteps.length
 
+  // --- session-run annotations (backend-persisted; DEC-025/027) -------------
+  // Backed by plan 03's /api/sessions/<id>/annotations. The pure doc ops live in
+  // annotations.ts (functional core); this component is the imperative shell —
+  // it loads on run open, debounces saves, and binds every save to the session
+  // id captured at edit time so a queued write for run A never lands on run B.
+  const [doc, setDoc] = useState<AnnotationDoc | null>(null)
+  const saveTimer = useRef<number | null>(null)
+  const pendingFlush = useRef<(() => void) | null>(null)
+  const isSessionRun = runForSteps?.sessionId != null
+
+  const scheduleSave = useCallback((sid: string, nextDoc: AnnotationDoc) => {
+    if (saveTimer.current != null) clearTimeout(saveTimer.current)
+    const flush = () => {
+      saveTimer.current = null
+      pendingFlush.current = null
+      // `sid`/`nextDoc` are bound here at edit time — the debounced write targets
+      // the run being edited even if it fires after a run switch (bleed fix).
+      saveAnnotations(sid, nextDoc)
+        .then((stored) => setDoc((cur) => (cur && cur.sessionId === sid ? stored : cur)))
+        .catch(() => {
+          /* transient backend failure — keep local edits, don't clobber the UI */
+        })
+    }
+    pendingFlush.current = flush
+    saveTimer.current = window.setTimeout(flush, 600)
+  }, [])
+
+  // Load a session run's annotations on open; reset immediately on run change so
+  // the previous run's labels never bleed into a new run. On switch, flush any
+  // pending debounced save first (bound to the OLD session id).
+  useEffect(() => {
+    setDoc(null)
+    let cancelled = false
+    if (runId && isSessionRun) {
+      loadAnnotations(runId).then((d) => { if (!cancelled) setDoc(d) })
+    }
+    return () => {
+      cancelled = true
+      if (saveTimer.current != null) { clearTimeout(saveTimer.current); saveTimer.current = null }
+      if (pendingFlush.current) { pendingFlush.current(); pendingFlush.current = null }
+    }
+  }, [runId, isSessionRun])
+
   // Reset to the start when a different trajectory opens.
   useEffect(() => {
     setActiveStep(0)
     setPlaying(false)
   }, [runId])
+
+  // Prev/Next session navigation (J/K) over the newest-first session-run order —
+  // the same order the Sessions list/threads show. Session runs only; J = older
+  // (down the list), K = newer (up). Ignored while typing in a field.
+  const navigate = useNavigate()
+  const navList = useMemo(() => sessionRuns(data), [data])
+  useEffect(() => {
+    if (!isSessionRun) return
+    function onKey(e: KeyboardEvent) {
+      if (e.key !== 'j' && e.key !== 'k') return
+      if (e.metaKey || e.ctrlKey || e.altKey) return
+      const el = e.target as HTMLElement | null
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return
+      const idx = navList.findIndex((r) => r.id === runId)
+      if (idx < 0) return
+      const target = navList[e.key === 'j' ? idx + 1 : idx - 1]
+      if (!target) return
+      e.preventDefault()
+      navigate(`/tasks/${target.taskId}/runs/${target.id}`)
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [isSessionRun, navList, runId, navigate])
 
   const handleAftReport = useCallback((r: AftReport | null) => {
     const s = new Set<number>()
@@ -260,13 +338,15 @@ export default function TrajectoryViewer() {
 
   const step = erun.steps[Math.min(activeStep, erun.steps.length - 1)]
 
-  // Right-rail matrix by run type: session runs get the Opik Inspector
-  // (Messages/Details) + the preserved Label/Note tab; benchmark/non-session
-  // runs keep the legacy Step/Reward/Changes/AFT rail. DEC-009 (AFT hidden for
-  // sessions) is preserved by omitting AFT from the session tab set.
+  // Right-rail matrix by run type: session runs get the Opik Inspector alone —
+  // the persisted Feedback tab lives INSIDE it (plan 05), replacing plan 04's
+  // transitional Label/Note tab so there is exactly one feedback surface.
+  // Benchmark/non-session runs keep the legacy Step/Reward/Changes/AFT/Label rail
+  // untouched. DEC-009 (AFT hidden for sessions) holds — AFT stays out of the
+  // session tab set.
   const isSession = run.sessionId != null
   const railTabs: [typeof panel, string][] = isSession
-    ? [['inspector', 'Inspector'], ['labels', 'Label/Note']]
+    ? [['inspector', 'Inspector']]
     : [
         ['step', 'Step'],
         ['analysis', 'Reward & Verifier log'],
@@ -277,6 +357,37 @@ export default function TrajectoryViewer() {
   // `panel` persists across runs; fall back to the first valid tab when the
   // sticky selection isn't offered for this run type (e.g. 'aft' → session run).
   const activePanel = railTabs.some(([p]) => p === panel) ? panel : railTabs[0][0]
+
+  // Session-run annotation edits: update the doc optimistically + debounce-save,
+  // binding to the doc's own sessionId (bleed-safe). The pure core defaults the
+  // decision and preserves author/createdAt (G2/G3).
+  function applyLabel(anchor: StepAnchor, patch: Partial<StepLabel>) {
+    if (!doc) return
+    const next = upsertStepLabel(doc, anchor, patch)
+    setDoc(next)
+    scheduleSave(doc.sessionId, next)
+  }
+  function applySetTags(tags: string[]) {
+    if (!doc) return
+    const next = { ...doc, tags }
+    setDoc(next)
+    scheduleSave(doc.sessionId, next)
+  }
+  // Span-tree label dot: session runs key by the stable anchor (trajId, stepId);
+  // the legacy rail keys by flat step.index (unchanged, ephemeral).
+  const labelDot = (s: Step): LabelDecision | undefined => {
+    if (isSession) {
+      const a = anchorFor(s)
+      return doc?.stepLabels.find((l) => l.anchor.trajId === a.trajId && l.anchor.stepId === a.stepId)?.decision
+    }
+    return labels.find((l) => l.stepIndex === s.index)?.decision
+  }
+  // Session Prev/Next over the newest-first list (mirrors the J/K keys).
+  const navIdx = navList.findIndex((r) => r.id === run.id)
+  const goRel = (delta: number) => {
+    const t = navList[navIdx + delta]
+    if (t) navigate(`/tasks/${t.taskId}/runs/${t.id}`)
+  }
 
   function upsertLabel(patch: Partial<HumanLabel>) {
     setLabels((prev) => {
@@ -303,6 +414,39 @@ export default function TrajectoryViewer() {
         subtitle={`${task.title} · ${erun.steps.length} steps · ${run.turns} turns · ${fmtDuration(run.durationSec)}${run.tokens?.prompt ? ` · ${fmtTokens(run.tokens.prompt)} prompt tok` : ''}`}
         actions={
           <>
+            {isSession && (
+              <>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => goRel(-1)}
+                    disabled={navIdx <= 0}
+                    className="btn-ghost px-2 disabled:opacity-30"
+                    title="Previous session (K)"
+                  >
+                    ↑ Prev
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => goRel(1)}
+                    disabled={navIdx < 0 || navIdx >= navList.length - 1}
+                    className="btn-ghost px-2 disabled:opacity-30"
+                    title="Next session (J)"
+                  >
+                    Next ↓
+                  </button>
+                </div>
+                {run.groupKey && (
+                  <Link
+                    to={`/sessions?group=${encodeURIComponent(run.groupKey)}`}
+                    className="btn-ghost"
+                    title="Open this thread in Sessions"
+                  >
+                    Thread ↗
+                  </Link>
+                )}
+              </>
+            )}
             <Pill>{FORMAT_LABELS[run.format]}</Pill>
             <span className="text-sm tabular-nums text-zinc-400">reward {fmtReward(run.reward)}</span>
             <StatusBadge status={run.status} />
@@ -375,9 +519,13 @@ export default function TrajectoryViewer() {
               activeStep={activeStep}
               onSelect={(pos) => { setPlaying(false); setActiveStep(pos) }}
               aftSteps={aftSteps}
-              labels={labels}
+              labelDot={labelDot}
             />
           </div>
+          {/* Agent-graph docks bottom-left (Opik parity); reads the MERGED run's
+              agentGraph (G1/DEC-023) — never list-level `run`. Renders nothing
+              for runs without a spawn DAG (pre-v2/benchmark/single-agent). */}
+          <AgentGraphPanel graph={erun.agentGraph} />
         </div>
         </Panel>
         <PanelResizeHandle className="w-1 bg-ink-700 transition-colors hover:bg-accent/50" />
@@ -412,7 +560,17 @@ export default function TrajectoryViewer() {
           {/* Inspector fills its pane (own header/tabs/scroll); other panels keep the padded scroll box. */}
           <div data-tour="rail-content" className={activePanel === 'inspector' ? 'min-h-0 flex-1' : 'flex-1 overflow-y-auto p-4'}>
             {activePanel === 'inspector' ? (
-              <Inspector steps={erun.steps} activeStep={activeStep} run={erun} />
+              <Inspector
+                steps={erun.steps}
+                activeStep={activeStep}
+                run={erun}
+                annotations={{
+                  doc: doc ?? emptyDoc(run.id),
+                  onUpsertLabel: applyLabel,
+                  onSetTags: applySetTags,
+                  onJumpToStep: (pos) => { setPlaying(false); setActiveStep(pos) },
+                }}
+              />
             ) : activePanel === 'step' ? (
               <StepPanel step={step} />
             ) : activePanel === 'analysis' ? (
@@ -608,55 +766,4 @@ function StepPanel({ step }: { step: Step }) {
       )}
     </div>
   )
-}
-
-function Field({ label, children, muted }: { label: string; children: React.ReactNode; muted?: boolean }) {
-  return (
-    <div>
-      <div className="mb-1 text-xs uppercase tracking-wide text-zinc-500">{label}</div>
-      <div className={clsx(
-        'max-h-96 overflow-auto rounded-lg border border-ink-700 bg-ink-950 p-3',
-        muted && 'text-zinc-400',
-      )}>
-        {children}
-      </div>
-    </div>
-  )
-}
-
-/** Render text as a colored ARC grid if it's a 2D number array, else pretty
- *  JSON if it parses, else Markdown. */
-function SmartContent({ text, mono }: { text: string; mono?: boolean }) {
-  const t = text.trim()
-  if (t.startsWith('{') || t.startsWith('[')) {
-    const grids = tryParseArcGrids(t)
-    if (grids) return <ArcGridView grids={grids} />
-  }
-  if (mono && (t.startsWith('{') || t.startsWith('['))) {
-    try {
-      return <CodeBlock content={JSON.stringify(JSON.parse(t), null, 2)} language="json" lineNumbers={false} />
-    } catch {
-      /* fall through to markdown */
-    }
-  }
-  // Tool observations are often plain logs, not markdown — keep them monospace
-  // unless they clearly contain markdown structure.
-  const looksMarkdown = /(^|\n)\s*(#{1,6}\s|[-*+]\s|\d+[.)]\s|\|.*\||```)/.test(text) || /\*\*[^*]+\*\*/.test(text)
-  if (mono && !looksMarkdown) {
-    return (
-      <pre className="overflow-auto whitespace-pre-wrap text-[12.5px] leading-relaxed text-zinc-300">
-        {text}
-      </pre>
-    )
-  }
-  return <Markdown content={text} />
-}
-
-function prettyJson(s?: string): string {
-  if (!s) return ''
-  try {
-    return JSON.stringify(JSON.parse(s), null, 2)
-  } catch {
-    return s
-  }
 }

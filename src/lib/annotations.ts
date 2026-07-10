@@ -1,0 +1,138 @@
+/** Human-review annotations for capture-session runs. The pure doc layer here
+ *  (anchor derivation + label upsert) is I/O-free and vitest-covered; the
+ *  backend load/save dispatchers land in a later task. Labels key on the stable
+ *  payload-v2 anchor `(trajId, stepId)` — never the flat index — so persistence
+ *  survives rolling re-captures that shift indices (DEC-025). */
+
+import type { Step } from './types'
+import { ApiError, parseOk } from './api'
+
+export interface StepAnchor {
+  trajId: string | null
+  stepId: number | null
+}
+
+export interface StepLabel {
+  anchor: StepAnchor
+  decision: 'correct' | 'incorrect' | 'unsure'
+  note?: string
+  author?: string // client-authoritative; omit on first write (server fills), round-trip after (DEC-021/026)
+  createdAt?: string
+  updatedAt?: string
+}
+
+export interface RunLabel {
+  decision: 'correct' | 'incorrect' | 'unsure'
+  note?: string
+  author?: string
+  createdAt?: string
+  updatedAt?: string
+}
+
+export interface AnnotationDoc {
+  version: 1
+  sessionId: string
+  stepLabels: StepLabel[]
+  runLabels: RunLabel[]
+  tags: string[]
+}
+
+/** Stable anchor from payload-v2 identity; `stepId = step.stepId ?? step.index`
+ *  so anchors are unique even when `stepId` is null (deferred static tier).
+ *  `trajId = step.trajId ?? null`. */
+export function anchorFor(step: Step): StepAnchor {
+  return { trajId: step.trajId ?? null, stepId: step.stepId ?? step.index }
+}
+
+/** Drop keys whose value is `undefined` so a patch built with explicit
+ *  `undefined` fields (e.g. `{ author: undefined }`) never clobbers a preserved
+ *  value on spread. */
+function definedOnly(patch: Partial<StepLabel>): Partial<StepLabel> {
+  return Object.fromEntries(
+    Object.entries(patch).filter(([, v]) => v !== undefined),
+  ) as Partial<StepLabel>
+}
+
+/** Upsert a label at its anchor (by anchor equality, NOT list position) — survives
+ *  re-rolls. Always stamps a decision (default "unsure"); preserves an existing
+ *  label's author/createdAt untouched; a brand-new label omits author (server fills).
+ *  Pure — no clock/Date, no I/O; `updatedAt`/`version` are the server's job. */
+export function upsertStepLabel(
+  doc: AnnotationDoc,
+  a: StepAnchor,
+  patch: Partial<StepLabel>,
+): AnnotationDoc {
+  const clean = definedOnly(patch)
+  const idx = doc.stepLabels.findIndex(
+    (l) => l.anchor.trajId === a.trajId && l.anchor.stepId === a.stepId,
+  )
+  const existing = idx >= 0 ? doc.stepLabels[idx] : undefined
+  const label: StepLabel = {
+    ...existing,
+    ...clean,
+    anchor: a,
+    decision: clean.decision ?? existing?.decision ?? 'unsure',
+  }
+  const next =
+    idx >= 0
+      ? doc.stepLabels.map((l, i) => (i === idx ? label : l))
+      : [...doc.stepLabels, label]
+  return { ...doc, stepLabels: next }
+}
+
+/** The empty doc a session run starts from when the backend has nothing (or is
+ *  unreachable) — labeling still works offline against it. Exported so the viewer
+ *  can seed its optimistic state while a load is in flight (one shape, one place). */
+export function emptyDoc(sessionId: string): AnnotationDoc {
+  return { version: 1, sessionId, stepLabels: [], runLabels: [], tags: [] }
+}
+
+/** Egress primitive (GET) — un-exported; governance-pinned to this module. Mirrors
+ *  `api.ts`'s discipline: reuse `parseOk`, which throws `ApiError` (carrying the
+ *  structured `.status`) on any non-OK response and lets a network reject propagate. */
+async function fetchAnnotations(sessionId: string): Promise<AnnotationDoc> {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/annotations`)
+  return parseOk<AnnotationDoc>(res, 'annotations')
+}
+
+/** Egress primitive (POST, JSON Content-Type) — un-exported; governance-pinned to
+ *  this module. Sends only the doc's mutable fields (stepLabels/runLabels/tags);
+ *  the server stamps author/updatedAt/version and returns the stored doc. */
+async function postAnnotations(
+  sessionId: string,
+  doc: AnnotationDoc,
+): Promise<AnnotationDoc> {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/annotations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      stepLabels: doc.stepLabels,
+      runLabels: doc.runLabels,
+      tags: doc.tags,
+    }),
+  })
+  return parseOk<AnnotationDoc>(res, 'annotations')
+}
+
+/** Public read dispatcher for a session run. Degrades so labeling works offline:
+ *  a 404 (unknown session) or a network reject (dead backend) yields an empty doc.
+ *  A real server error (500 / unreadable doc) surfaces so it isn't masked. */
+export async function loadAnnotations(sessionId: string): Promise<AnnotationDoc> {
+  try {
+    return await fetchAnnotations(sessionId)
+  } catch (e) {
+    if (e instanceof ApiError && e.status && e.status !== 404) throw e
+    return emptyDoc(sessionId)
+  }
+}
+
+/** Public write dispatcher for a session run (debounced by the caller). Bound to
+ *  the `sessionId` passed at call time — NOT a live ref — so a save queued for run
+ *  A never lands on run B after a switch (the cross-run bleed fix). Returns the
+ *  server's stored doc (server-stamped author/updatedAt/version). */
+export async function saveAnnotations(
+  sessionId: string,
+  doc: AnnotationDoc,
+): Promise<AnnotationDoc> {
+  return postAnnotations(sessionId, doc)
+}

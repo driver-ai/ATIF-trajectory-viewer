@@ -4,6 +4,7 @@ import {
   LOW_SIGNAL_TYPES,
   canConfirm,
   gateSummary,
+  groupByThread,
   pruneSelection,
   relAge,
   sessionRuns,
@@ -99,6 +100,33 @@ describe('sessions helpers', () => {
     expect(relAge(null)).toBe('—')
     // Future timestamps clamp to "now".
     expect(relAge(new Date(now + 3_600_000).toISOString())).toBe('now')
+  })
+
+  it('groupByThread_by_groupKey', () => {
+    // Input is already newest-first (sessionRuns sorts it); groupByThread must
+    // preserve that order within each group and order groups by first appearance.
+    const runs = [
+      run({ id: 'a1', sessionId: 'a1', groupKey: 'branch:main', branch: 'main' }),
+      run({ id: 'b1', sessionId: 'b1', groupKey: 'branch:feat', branch: 'feat' }),
+      run({ id: 'a2', sessionId: 'a2', groupKey: 'branch:main', branch: 'main' }),
+      run({ id: 'u1', sessionId: 'u1', groupKey: null, branch: null }),
+      run({ id: 'u2', sessionId: 'u2' }), // no groupKey at all → ungrouped
+    ]
+    const groups = groupByThread(runs)
+
+    // Groups in first-appearance order; ungrouped bucket last (it first appears last).
+    expect(groups.map((g) => g.groupKey)).toEqual(['branch:main', 'branch:feat', null])
+    // Label derived from the group's branch; ungrouped → "Ungrouped".
+    expect(groups.map((g) => g.label)).toEqual(['main', 'feat', 'Ungrouped'])
+    // Within-group order preserved (newest-first from input).
+    expect(groups[0].runs.map((r) => r.id)).toEqual(['a1', 'a2'])
+    expect(groups[1].runs.map((r) => r.id)).toEqual(['b1'])
+    // Both null and absent groupKey collapse into the single ungrouped bucket.
+    expect(groups[2].runs.map((r) => r.id)).toEqual(['u1', 'u2'])
+
+    // Every run is placed exactly once (partition of the flat set).
+    expect(groups.reduce((n, g) => n + g.runs.length, 0)).toBe(runs.length)
+    expect(groupByThread([])).toEqual([])
   })
 
   it('canConfirm_and_uploadBlockReason', () => {

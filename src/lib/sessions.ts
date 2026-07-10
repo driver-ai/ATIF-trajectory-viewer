@@ -46,6 +46,34 @@ export function sessionRuns(d: Dataset | null): Run[] {
     })
 }
 
+/** A thread of session runs sharing one `groupKey` (branch-derived), for the
+ *  Sessions list's group headers. */
+export interface ThreadGroup {
+  groupKey: string | null
+  /** Branch-derived label shown on the header; ungrouped → "Ungrouped". */
+  label: string
+  runs: Run[]
+}
+
+/** Cluster session runs into threads by `groupKey`, preserving the input's
+ *  newest-first order both within each group and across groups (ordered by first
+ *  appearance). Runs with no `groupKey` (null or absent) collapse into a single
+ *  "Ungrouped" bucket. Pure — the caller keeps operating selection/gate over the
+ *  flat run set; this only supplies display grouping. */
+export function groupByThread(runs: Run[]): ThreadGroup[] {
+  const groups = new Map<string | null, ThreadGroup>()
+  for (const r of runs) {
+    const gk = r.groupKey ?? null
+    let g = groups.get(gk)
+    if (!g) {
+      g = { groupKey: gk, label: gk == null ? 'Ungrouped' : (r.branch ?? gk), runs: [] }
+      groups.set(gk, g)
+    }
+    g.runs.push(r)
+  }
+  return [...groups.values()]
+}
+
 /** Aggregate per-session `by_type` scan maps into the gate table model. */
 export function gateSummary(scans: Record<string, Record<string, number>>): GateSummary {
   const totals = new Map<string, number>()
