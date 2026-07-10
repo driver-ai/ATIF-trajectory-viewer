@@ -1,12 +1,19 @@
 import { describe, it, expect } from 'vitest'
-import type { SpanKind, Step } from './types'
+import type { LabelDecision, SpanKind, Step } from './types'
 import {
   buildSpanTree,
   deriveDurations,
   filterSpanTree,
+  isTurnBoundary,
   spanKindClass,
   spanKindGlyph,
+  spanRowMarks,
+  type SpanNode,
 } from './spantree'
+
+/** Mirrors `SessionTranscript.tsx`'s `SUBAGENT_PREFIX` — kept as a local literal
+ *  (not imported) so this pure-lib test file doesn't reach into `components/`. */
+const SUBAGENT_PREFIX = '↳ subagent'
 
 /** Fixture builder: steps carry only the fields each assertion exercises. */
 function step(fields: Partial<Step>): Step {
@@ -246,5 +253,101 @@ describe('spanKindGlyph / spanKindClass', () => {
     expect(() => spanKindGlyph(undefined)).not.toThrow()
     expect(spanKindGlyph(undefined).length).toBeGreaterThan(0)
     expect(spanKindClass(undefined).length).toBeGreaterThan(0)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// spanRowMarks (plan 05, Task 8) — row-level marks for the span tree: unlinked
+// (DEC-028, `step.stepId == null`), labeled (from the injected label lookup —
+// NOT derivable from `SpanNode` alone), and error (delegates to `isErrorStep`,
+// Task 2 — not reimplemented here).
+// ---------------------------------------------------------------------------
+
+/** Wrap a step as a leaf `SpanNode` — the tree shape doesn't matter for marks,
+ *  only the step itself and the injected label lookup. */
+function node(s: Step): SpanNode {
+  return { step: s, children: [], durationSec: null }
+}
+
+describe('spanRowMarks', () => {
+  it('unlinked_true_when_stepId_null_false_when_present', () => {
+    expect(spanRowMarks(node(step({ stepId: null })), () => undefined).unlinked).toBe(true)
+    expect(spanRowMarks(node(step({ stepId: undefined })), () => undefined).unlinked).toBe(true)
+    expect(spanRowMarks(node(step({ stepId: 42 })), () => undefined).unlinked).toBe(false)
+  })
+
+  it('labeled_comes_from_the_injected_label_lookup_not_from_SpanNode_alone', () => {
+    const s = step({ stepId: 7 })
+    // The SAME step/node with a lookup that returns nothing vs. one that
+    // returns a decision — `labeled` flips purely on the injected function,
+    // proving it isn't derivable from the node/step shape itself.
+    expect(spanRowMarks(node(s), () => undefined).labeled).toBe(false)
+    expect(spanRowMarks(node(s), () => 'correct' as LabelDecision).labeled).toBe(true)
+  })
+
+  it('unlinked_disambiguated_from_the_subagent_boundary_marker_concept', () => {
+    // A genuine subagent-boundary marker (SUBAGENT_PREFIX text, the existing
+    // `isSubagentBoundary` divider in SpanTree.tsx) also happens to carry no
+    // stable stepId — but `unlinked` (DEC-028, "no parent tool-call link") and
+    // the boundary-marker concept are two different things sharing similar
+    // vocabulary. A boundary marker must still report unlinked:true (from the
+    // null stepId alone, same as any other unlinked span) and must NOT be
+    // reported as `labeled` just because it's marker-shaped text.
+    const boundaryStep = step({ role: 'system', text: `${SUBAGENT_PREFIX} some-agent`, stepId: null })
+    const marks = spanRowMarks(node(boundaryStep), () => undefined)
+    expect(marks.unlinked).toBe(true)
+    expect(marks.labeled).toBe(false)
+  })
+
+  it('error_delegates_to_isErrorStep', () => {
+    // Not re-testing isErrorStep's own behavior (Task 2 owns that) — just
+    // confirming spanRowMarks passes the step through rather than
+    // reimplementing detection.
+    expect(
+      spanRowMarks(node(step({ role: 'agent', observation: 'exit code 127' })), () => undefined).error,
+    ).toBe(true)
+    expect(
+      spanRowMarks(node(step({ role: 'agent', observation: 'all good' })), () => undefined).error,
+    ).toBe(false)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// isTurnBoundary (plan 05, Task 8) — turn-separator boundary rule: a
+// user→(non-user) predecessor transition, i.e. `prev.role !== 'user'` and
+// `step.role === 'user'` (the first `user` step after an `agent`/`tool` run).
+// No `turn`/`section` field exists on `Step` — this is a role-transition
+// heuristic over the flat step order, not a field lookup.
+// ---------------------------------------------------------------------------
+
+describe('isTurnBoundary', () => {
+  it('true_on_agent_to_user_transition', () => {
+    expect(isTurnBoundary(step({ role: 'user' }), step({ role: 'agent' }))).toBe(true)
+  })
+
+  it('true_on_tool_to_user_transition', () => {
+    expect(isTurnBoundary(step({ role: 'user' }), step({ role: 'tool' }))).toBe(true)
+  })
+
+  it('false_for_the_first_step_no_predecessor', () => {
+    // Nothing to transition FROM — the trace's own first step is never a
+    // turn boundary, even if it happens to be role 'user'.
+    expect(isTurnBoundary(step({ role: 'user' }), undefined)).toBe(false)
+  })
+
+  it('false_for_consecutive_user_steps', () => {
+    expect(isTurnBoundary(step({ role: 'user' }), step({ role: 'user' }))).toBe(false)
+  })
+
+  it('false_when_the_current_step_is_not_user', () => {
+    // Only a step landing ON 'user' can open a new turn.
+    expect(isTurnBoundary(step({ role: 'agent' }), step({ role: 'tool' }))).toBe(false)
+    expect(isTurnBoundary(step({ role: 'tool' }), step({ role: 'user' }))).toBe(false)
+  })
+
+  it('true_after_a_system_subagent_boundary_marker', () => {
+    // A subagent-boundary marker (role 'system') counts as "non-user" —
+    // the next user step after it still opens a new turn.
+    expect(isTurnBoundary(step({ role: 'user' }), step({ role: 'system' }))).toBe(true)
   })
 })
