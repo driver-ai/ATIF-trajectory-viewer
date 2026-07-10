@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import { Panel, PanelGroup, PanelResizeHandle, type ImperativePanelHandle } from 'react-resizable-panels'
-import { Link, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { PageHeader } from '../components/Layout'
 import { Loading, Pill, StatCell, StatusBadge } from '../components/ui'
 import GradePanel from '../components/GradePanel'
@@ -9,6 +9,8 @@ import Markdown from '../components/Markdown'
 import EnvironmentStage from '../components/EnvironmentStage'
 import SpanTree from '../components/SpanTree'
 import Inspector from '../components/Inspector'
+import AgentGraphPanel from '../components/AgentGraphPanel'
+import { sessionRuns } from '../lib/sessions'
 import { stepTitle } from '../lib/spantree'
 import CodeBlock from '../components/CodeBlock'
 import { ArcGridView, tryParseArcGrids } from '../components/ArcGrid'
@@ -238,6 +240,29 @@ export default function TrajectoryViewer() {
     setPlaying(false)
   }, [runId])
 
+  // Prev/Next session navigation (J/K) over the newest-first session-run order —
+  // the same order the Sessions list/threads show. Session runs only; J = older
+  // (down the list), K = newer (up). Ignored while typing in a field.
+  const navigate = useNavigate()
+  const navList = useMemo(() => sessionRuns(data), [data])
+  useEffect(() => {
+    if (!isSessionRun) return
+    function onKey(e: KeyboardEvent) {
+      if (e.key !== 'j' && e.key !== 'k') return
+      if (e.metaKey || e.ctrlKey || e.altKey) return
+      const el = e.target as HTMLElement | null
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return
+      const idx = navList.findIndex((r) => r.id === runId)
+      if (idx < 0) return
+      const target = navList[e.key === 'j' ? idx + 1 : idx - 1]
+      if (!target) return
+      e.preventDefault()
+      navigate(`/tasks/${target.taskId}/runs/${target.id}`)
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [isSessionRun, navList, runId, navigate])
+
   const handleAftReport = useCallback((r: AftReport | null) => {
     const s = new Set<number>()
     if (r) {
@@ -356,6 +381,12 @@ export default function TrajectoryViewer() {
     }
     return labels.find((l) => l.stepIndex === s.index)?.decision
   }
+  // Session Prev/Next over the newest-first list (mirrors the J/K keys).
+  const navIdx = navList.findIndex((r) => r.id === run.id)
+  const goRel = (delta: number) => {
+    const t = navList[navIdx + delta]
+    if (t) navigate(`/tasks/${t.taskId}/runs/${t.id}`)
+  }
 
   function upsertLabel(patch: Partial<HumanLabel>) {
     setLabels((prev) => {
@@ -382,6 +413,39 @@ export default function TrajectoryViewer() {
         subtitle={`${task.title} · ${erun.steps.length} steps · ${run.turns} turns · ${fmtDuration(run.durationSec)}${run.tokens?.prompt ? ` · ${fmtTokens(run.tokens.prompt)} prompt tok` : ''}`}
         actions={
           <>
+            {isSession && (
+              <>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => goRel(-1)}
+                    disabled={navIdx <= 0}
+                    className="btn-ghost px-2 disabled:opacity-30"
+                    title="Previous session (K)"
+                  >
+                    ↑ Prev
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => goRel(1)}
+                    disabled={navIdx < 0 || navIdx >= navList.length - 1}
+                    className="btn-ghost px-2 disabled:opacity-30"
+                    title="Next session (J)"
+                  >
+                    Next ↓
+                  </button>
+                </div>
+                {run.groupKey && (
+                  <Link
+                    to={`/sessions?group=${encodeURIComponent(run.groupKey)}`}
+                    className="btn-ghost"
+                    title="Open this thread in Sessions"
+                  >
+                    Thread ↗
+                  </Link>
+                )}
+              </>
+            )}
             <Pill>{FORMAT_LABELS[run.format]}</Pill>
             <span className="text-sm tabular-nums text-zinc-400">reward {fmtReward(run.reward)}</span>
             <StatusBadge status={run.status} />
@@ -457,6 +521,10 @@ export default function TrajectoryViewer() {
               labelDot={labelDot}
             />
           </div>
+          {/* Agent-graph docks bottom-left (Opik parity); reads the MERGED run's
+              agentGraph (G1/DEC-023) — never list-level `run`. Renders nothing
+              for runs without a spawn DAG (pre-v2/benchmark/single-agent). */}
+          <AgentGraphPanel graph={erun.agentGraph} />
         </div>
         </Panel>
         <PanelResizeHandle className="w-1 bg-ink-700 transition-colors hover:bg-accent/50" />
