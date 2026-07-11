@@ -1,16 +1,23 @@
-import type { FilterState } from '../lib/traceExplorer'
-import type { SyncStatus } from '../lib/theme'
+import type { FilterState, Tab } from '../lib/traceExplorer'
+import { SPAN_TYPE_STYLES, type SyncStatus } from '../lib/theme'
+import type { SpanType } from '../lib/types'
 
 const SYNC_OPTIONS: (SyncStatus | 'all')[] = ['all', 'synced', 'pending', 'missing']
+const SPAN_TYPE_OPTIONS: (SpanType | 'all')[] = ['all', 'llm_call', 'tool', 'subagent', 'general']
 
 /** Filter row (`research/01` §2.4) — renders on all tabs; narrows the active
- *  table via `filterRows` over `{query, syncStatus, erroredOnly}`. */
+ *  table via `filterRows` over `{query, syncStatus, erroredOnly}`. Plan 07,
+ *  Task 6 adds a 4th control, the span-type `<select>`, gated on `activeTab
+ *  === 'spans'` — Threads/Traces render the original three controls
+ *  unchanged and never touch `filter.type`. */
 export function FilterRow({
   filter,
   onChange,
+  activeTab,
 }: {
   filter: FilterState
   onChange: (next: FilterState) => void
+  activeTab: Tab
 }) {
   return (
     <div className="mx-8 mt-4 flex flex-wrap items-center gap-2">
@@ -41,6 +48,19 @@ export function FilterRow({
         />
         Errors only
       </label>
+      {activeTab === 'spans' && (
+        <select
+          value={filter.type ?? 'all'}
+          onChange={(e) => onChange({ ...filter, type: e.target.value as SpanType | 'all' })}
+          className="rounded-lg border border-line bg-ink-900 px-2 py-1.5 text-sm text-zinc-300"
+        >
+          {SPAN_TYPE_OPTIONS.map((t) => (
+            <option key={t} value={t}>
+              {t === 'all' ? 'All types' : SPAN_TYPE_STYLES[t].label}
+            </option>
+          ))}
+        </select>
+      )}
     </div>
   )
 }

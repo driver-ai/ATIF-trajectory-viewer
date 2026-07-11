@@ -11,7 +11,7 @@
 
 import { relAge, sessionRuns } from './sessions'
 import { syncBadgeState, type SyncStatus } from './theme'
-import type { Aggregation, Dataset, HistogramBucket, Run } from './types'
+import type { Aggregation, Dataset, HistogramBucket, Run, SpanType } from './types'
 
 export type Tab = 'threads' | 'traces' | 'spans'
 
@@ -19,6 +19,12 @@ export interface FilterState {
   query: string
   syncStatus: SyncStatus | 'all'
   erroredOnly: boolean
+  /** Spans-tab-only span-type filter (plan 07, Task 6). Unset (or `'all'`) on
+   *  Threads/Traces — `FilterRow` only renders the control that sets this
+   *  when its `activeTab` prop is `'spans'`. Read by `filterSpansClientSide`
+   *  (`spansTab.ts`) via `Pick<FilterState, 'type' | 'query'>`, which is now
+   *  structurally identical to that file's local `SpansFilter` alias. */
+  type?: SpanType | 'all'
 }
 
 export interface KpiCell {

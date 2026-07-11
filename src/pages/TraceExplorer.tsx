@@ -9,16 +9,18 @@ import { FilterRow } from '../components/FilterRow'
 import { Pagination } from '../components/Pagination'
 import { ThreadsTable } from '../components/ThreadsTable'
 import { TracesTable } from '../components/TracesTable'
+import { SpansTable } from '../components/SpansTable'
 import { SyncBar } from '../components/SyncBar'
 import { useDatasetStore } from '../lib/dataset'
 import { pruneSelection, sessionRuns, toggleAll, toggleId } from '../lib/sessions'
-import { ApiError, fetchAggregation } from '../lib/api'
+import { ApiError, fetchAggregation, fetchSpans } from '../lib/api'
 import {
   activeTabState, threadRows, type FilterState, type Tab, type ThreadRow, type TraceRow,
 } from '../lib/traceExplorer'
-import type { Aggregation, Run } from '../lib/types'
+import type { Aggregation, Run, SpansPage } from '../lib/types'
 
 const PER_PAGE = 20
+const SPANS_DEFAULT_LIMIT = 100
 const EMPTY_FILTER: FilterState = { query: '', syncStatus: 'all', erroredOnly: false }
 const TABS: Tab[] = ['threads', 'traces', 'spans']
 
@@ -53,6 +55,41 @@ export default function TraceExplorer() {
   const [sel, setSel] = useState<Set<string>>(new Set())
   // Snapshot of the selected runs taken when the gate opens (null = closed).
   const [gateRuns, setGateRuns] = useState<Run[] | null>(null)
+
+  // Spans tab — server-window pagination (plan 07, Task 6). Independent of
+  // `agg`/`state`: Contract C (`/api/spans`) is a separate paginated fetch
+  // from Contract B's (`/api/aggregation`) single-shot rollups, which still
+  // supply the Spans tab's KPI/histogram (`state.cells`/`state.bars` below,
+  // unaffected by this task). Fetches once per mount (mirrors
+  // `loadAggregation`'s "fetch once, tab switches never refetch" precedent)
+  // plus whenever `spansOffset`/`spansLimit` change; `type`/`query` filter
+  // changes never refetch — they narrow the already-fetched page client-side
+  // only, inside `SpansTable` via `filterSpansClientSide`.
+  const [spansOffset, setSpansOffset] = useState(0)
+  const [spansLimit, setSpansLimit] = useState(SPANS_DEFAULT_LIMIT)
+  const [spansPage, setSpansPage] = useState<SpansPage | null>(null)
+  const [spansLoading, setSpansLoading] = useState(true)
+  const [spansError, setSpansError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    setSpansLoading(true)
+    setSpansError(null)
+    fetchSpans(spansOffset, spansLimit)
+      .then((p) => {
+        if (cancelled) return
+        setSpansPage(p)
+        setSpansLoading(false)
+      })
+      .catch((e: unknown) => {
+        if (cancelled) return
+        setSpansError(e instanceof ApiError ? e.message : 'backend unreachable — spans unavailable')
+        setSpansLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [spansOffset, spansLimit])
 
   const loadAggregation = () => {
     fetchAggregation()
@@ -131,21 +168,44 @@ export default function TraceExplorer() {
         </>
       )}
 
-      <FilterRow filter={filter} onChange={setFilter} />
+      <FilterRow filter={filter} onChange={setFilter} activeTab={tab} />
 
       <div className="mx-8 mt-4 flex-1">
-        {state == null ? (
+        {tab === 'spans' ? (
+          <SpansTable
+            page={spansPage}
+            loading={spansLoading}
+            error={spansError}
+            filter={filter}
+            limit={spansLimit}
+            onLimitChange={(n) => {
+              // "Rows per page" change resets offset -> 0 (a stale offset
+              // from the old page size would otherwise point mid-page or
+              // past the end of the resized window).
+              setSpansLimit(n)
+              setSpansOffset(0)
+            }}
+            onRowClick={(span) => {
+              // Row-click routing, extended to Spans: find the dataset Run
+              // whose sessionId matches this span's session — the same join
+              // TracesTable's onRowClick performs via traceRows()'s
+              // precomputed taskId/sessionId (DEC-019), just resolved inline
+              // here since spanRow() carries no taskId field of its own.
+              // Falls back to the session-detail route when no Run matches
+              // (degrades to the existing "Session not found" card).
+              const match = runs.find((r) => r.sessionId === span.sessionId)
+              if (match) navigate(`/tasks/${match.taskId}/runs/${match.id}?step=${span.spanIndex}`)
+              else navigate(`/sessions/${span.sessionId}`)
+            }}
+          />
+        ) : state == null ? (
           <Loading label="Loading aggregate stats…" />
         ) : state.rows.length === 0 ? (
           <div className="card p-7 text-center text-sm text-zinc-400">
-            {tab === 'spans'
-              ? 'Spans table coming soon (plan 07).'
-              : `No captures yet — run `}
-            {tab !== 'spans' && (
-              <code className="rounded bg-ink-800 px-1.5 py-0.5 font-mono text-zinc-200">
-                /drvr:capture-session
-              </code>
-            )}
+            No captures yet — run{' '}
+            <code className="rounded bg-ink-800 px-1.5 py-0.5 font-mono text-zinc-200">
+              /drvr:capture-session
+            </code>
           </div>
         ) : tab === 'threads' ? (
           <ThreadsTable
@@ -162,7 +222,7 @@ export default function TraceExplorer() {
               setFilter((f) => ({ ...f, query: match?.branch && match.branch !== '—' ? match.branch : '' }))
             }}
           />
-        ) : tab === 'traces' ? (
+        ) : (
           <TracesTable
             rows={state.rows as TraceRow[]}
             sel={sel}
@@ -177,10 +237,6 @@ export default function TraceExplorer() {
               else if (row.sessionId) navigate(`/sessions/${row.sessionId}`)
             }}
           />
-        ) : (
-          <div className="card p-7 text-center text-sm text-zinc-500">
-            Spans table coming soon (plan 07).
-          </div>
         )}
       </div>
 
@@ -192,7 +248,29 @@ export default function TraceExplorer() {
         />
       )}
 
-      {state && <Pagination page={state.page} pageCount={state.pageCount} onPage={setPage} />}
+      {tab === 'spans' ? (
+        // Server-window mode (DEC per `Pagination.tsx`'s own doc-comment):
+        // `page`/`pageCount` are derived from `spansOffset`/`spansLimit`/
+        // `spansPage.total` rather than sliced from an in-memory list.
+        // `total == null` (the `?session` fast path some future caller of
+        // `fetchSpans` might use) can't yield an exact page count — floor it
+        // at "one page past the current one" so Next stays enabled and the
+        // empty-page render (`spans: []`) is the real end-of-list signal,
+        // per the plan's Constraint 2.
+        spansPage && (
+          <Pagination
+            page={spansOffset / spansLimit}
+            pageCount={
+              spansPage.total != null
+                ? Math.max(1, Math.ceil(spansPage.total / spansLimit))
+                : spansOffset / spansLimit + 2
+            }
+            onPage={(p) => setSpansOffset(p * spansLimit)}
+          />
+        )
+      ) : (
+        state && <Pagination page={state.page} pageCount={state.pageCount} onPage={setPage} />
+      )}
 
       {gateRuns && gateRuns.length > 0 && (
         <GateModal
